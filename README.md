@@ -1,5 +1,5 @@
 ### 📻 Pocket Packet One
-### *The Ultimate Mobile AX.25 TNC2 & QTTerm Packet Radio Terminal for Android*
+### *The Mobile AX.25 TNC2 & QTTerm Packet Radio Terminal for Android*
 
 **Pocket Packet 1** is a modern, high-performance mobile amateur radio packet terminal for Android. Engineered for ham radio operators, emergency communicators (ARES/RACES), and field operators, Pocket Packet 1 turns your Android phone or tablet into a full-featured AX.25 software terminal modem and network node client.
 
