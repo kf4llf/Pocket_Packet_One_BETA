@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Common USB Serial Chips (FTDI, Silicon Labs CP210x, Prolific, CH340, CDC ACM) -->
+    <usb-device vendor-id="1027" /> <!-- FTDI -->
+    <usb-device vendor-id="4292" /> <!-- CP210x -->
+    <usb-device vendor-id="1659" /> <!-- Prolific -->
+    <usb-device vendor-id="6790" /> <!-- CH340 -->
+    <usb-device vendor-id="1155" /> <!-- STMicroelectronics CDC -->
+    <usb-device vendor-id="9025" /> <!-- Arduino / CDC ACM -->
+</resources>
