@@ -5,11 +5,12 @@ import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Callsign
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Control
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Frame
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25FrameType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -32,35 +33,34 @@ class Ax25ConnectionStateTest {
     )
 
     @Test
-    fun connectQueuesSabmAndAcceptsPeerUa() = runTest {
-        val machine = Ax25StateMachine(local, scope = this, t1TimeoutMs = 10_000)
+    fun connectQueuesSabmAndAcceptsPeerUa() = runBlocking {
+        val machine = Ax25StateMachine(local, scope = CoroutineScope(Dispatchers.Default), t1TimeoutMs = 10_000)
         val firstTx = async { machine.outboundFrames.first() }
         machine.connect(remote)
-        runCurrent()
         assertEquals(Ax25FrameType.SABM, firstTx.await().control.frameType)
         assertEquals(Ax25SessionState.CONNECT_PENDING, machine.state.value)
 
         machine.processIncomingFrame(peerFrame(Ax25FrameType.UA, command = false, pf = true))
         assertEquals(Ax25SessionState.CONNECTED, machine.state.value)
+        machine.disconnect()
     }
 
     @Test
-    fun extendedModeConnectQueuesSabme() = runTest {
-        val machine = Ax25StateMachine(local, mode = Ax25Mode.AX25_V2_2, scope = this)
+    fun extendedModeConnectQueuesSabme() = runBlocking {
+        val machine = Ax25StateMachine(local, mode = Ax25Mode.AX25_V2_2, scope = CoroutineScope(Dispatchers.Default))
         val firstTx = async { machine.outboundFrames.first() }
         machine.connect(remote)
-        runCurrent()
         val frame = firstTx.await()
         assertEquals(Ax25FrameType.SABME, frame.control.frameType)
         assertTrue(frame.control.pollFinal)
+        machine.disconnect()
     }
 
     @Test
-    fun incomingSabmeGetsUaAndConnectedState() = runTest {
-        val machine = Ax25StateMachine(local, scope = this)
+    fun incomingSabmeGetsUaAndConnectedState() = runBlocking {
+        val machine = Ax25StateMachine(local, scope = CoroutineScope(Dispatchers.Default))
         val response = async { machine.outboundFrames.first() }
         machine.processIncomingFrame(peerFrame(Ax25FrameType.SABME, command = true, pf = true, mode = Ax25Mode.AX25_V2_2))
-        runCurrent()
 
         assertEquals(Ax25SessionState.CONNECTED, machine.state.value)
         assertEquals(Ax25Mode.AX25_V2_2, machine.mode)
@@ -68,27 +68,28 @@ class Ax25ConnectionStateTest {
         assertEquals(Ax25FrameType.UA, ua.control.frameType)
         assertFalse(ua.isCommand)
         assertTrue(ua.control.pollFinal)
+        machine.disconnect()
     }
 
     @Test
-    fun connectRequestIsRetriedAfterT1Expiry() = runTest {
-        val machine = Ax25StateMachine(local, scope = this, t1TimeoutMs = 1_000, maxRetries = 1)
+    fun connectRequestIsRetriedAfterT1Expiry() = runBlocking {
+        val machine = Ax25StateMachine(local, scope = CoroutineScope(Dispatchers.Default), t1TimeoutMs = 500, maxRetries = 1)
         val firstTx = async { machine.outboundFrames.first() }
         machine.connect(remote)
-        runCurrent()
         assertEquals(Ax25FrameType.SABM, firstTx.await().control.frameType)
 
         val retryTx = async { machine.outboundFrames.first() }
-        advanceTimeBy(1_000)
-        runCurrent()
+        kotlinx.coroutines.delay(600)
         assertEquals(Ax25FrameType.SABM, retryTx.await().control.frameType)
         assertEquals(Ax25SessionState.CONNECT_PENDING, machine.state.value)
+        machine.disconnect()
     }
 
     @Test
-    fun delayedUnsolicitedUaDoesNotChangeDisconnectedState() = runTest {
-        val machine = Ax25StateMachine(local, remote, scope = this)
+    fun delayedUnsolicitedUaDoesNotChangeDisconnectedState() = runBlocking {
+        val machine = Ax25StateMachine(local, remote, scope = CoroutineScope(Dispatchers.Default))
         machine.processIncomingFrame(peerFrame(Ax25FrameType.UA, command = false))
         assertEquals(Ax25SessionState.DISCONNECTED, machine.state.value)
+        machine.disconnect()
     }
 }

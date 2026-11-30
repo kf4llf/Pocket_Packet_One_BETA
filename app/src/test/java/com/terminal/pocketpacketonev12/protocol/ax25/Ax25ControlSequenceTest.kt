@@ -28,7 +28,7 @@ class Ax25ControlSequenceTest {
         assertTrue(decoded.pollFinal)
 
         assertEquals(0, (7 + 1) % 8)
-        assertEquals(6, (6 + 1) % 8)
+        assertEquals(7, (6 + 1) % 8)
     }
 
     @Test

@@ -97,6 +97,18 @@ fun ConnectionSettingsDialog(
         )
     }
 
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasAudioPermission = isGranted
+    }
+
     // Load persisted connection settings on startup
     LaunchedEffect(Unit) {
         try {
@@ -189,7 +201,12 @@ fun ConnectionSettingsDialog(
                 )
                 ConnectionRadioRow(
                     selected = selectedType == ConnectionType.SOUNDMODEM_AUDIO,
-                    onClick = { selectedType = ConnectionType.SOUNDMODEM_AUDIO },
+                    onClick = {
+                        selectedType = ConnectionType.SOUNDMODEM_AUDIO
+                        if (!hasAudioPermission) {
+                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
                     label = "SoundModem Audio (Internal Mic / Speaker / Line-In)"
                 )
                 ConnectionRadioRow(
@@ -317,6 +334,15 @@ fun ConnectionSettingsDialog(
                             fontSize = 12.sp,
                             color = Color.DarkGray
                         )
+                        if (!hasAudioPermission) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Button(
+                                onClick = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                            ) {
+                                Text("Grant Microphone Permission for SoundModem")
+                            }
+                        }
                     }
                     ConnectionType.QTTERM -> {
                         OutlinedTextField(
@@ -406,7 +432,11 @@ fun ConnectionSettingsDialog(
                                 }
                             }
                             ConnectionType.TCP_IP -> TcpIpTransport(tcpHost, tcpPort.toIntOrNull() ?: 8000)
-                            ConnectionType.SOUNDMODEM_AUDIO -> SoundModemAudioTransport(context)
+                            ConnectionType.SOUNDMODEM_AUDIO -> {
+                                val soundConfig = dataStore.soundModemConfigFlow.first()
+                                val isUsb = soundConfig.audioSource == "EXTERNAL_USB_AUDIO"
+                                SoundModemAudioTransport(context, useUsbAudio = isUsb)
+                            }
                             ConnectionType.QTTERM -> QtTermTcpTransport(
                                 host = qttermHost,
                                 port = qttermPort.toIntOrNull() ?: 8010,

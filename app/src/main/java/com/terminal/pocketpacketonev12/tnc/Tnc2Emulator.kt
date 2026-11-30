@@ -1,6 +1,5 @@
 package com.terminal.pocketpacketonev12.tnc
 
-import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Callsign
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Frame
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25FrameType
 import com.terminal.pocketpacketonev12.protocol.engine.Ax25SessionState
@@ -15,15 +14,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
-/** TNC2 emulator bridging command processing, AX.25, KISS, and transport. */
+/**
+ * TNC2 / Kantronics / Dire Wolf / G8BPQ compliant Software TNC Emulator Engine.
+ */
 class Tnc2Emulator(
     val parameters: TncParameterStore = TncParameterStore(),
     val mheardBuffer: MheardBuffer = MheardBuffer(),
@@ -37,8 +36,8 @@ class Tnc2Emulator(
     private val _terminalOutput = MutableSharedFlow<TerminalLine>(replay = 0, extraBufferCapacity = 4096)
     val terminalOutput: SharedFlow<TerminalLine> = _terminalOutput.asSharedFlow()
 
-    private val outboundKissChannel = Channel<KissFrame>(Channel.UNLIMITED)
-    val outboundKissFrames: SharedFlow<KissFrame> = outboundKissChannel.receiveAsFlow()
+    private val _outboundKissFrames = MutableSharedFlow<KissFrame>(extraBufferCapacity = 4096)
+    val outboundKissFrames: SharedFlow<KissFrame> = _outboundKissFrames.asSharedFlow()
 
     private var beaconJob: Job? = null
     private var transportJob: Job? = null
@@ -64,7 +63,7 @@ class Tnc2Emulator(
                     emitTerminalText("\n*** TX BLOCKED: Callsign is N0CALL. Configure valid callsign in Settings before transmitting.\n", true)
                     return@collect
                 }
-                outboundKissChannel.send(KissFrame(port = 0, command = KissCommand.DATA, data = ax25Frame.encode()))
+                _outboundKissFrames.emit(KissFrame(port = 0, command = KissCommand.DATA, data = ax25Frame.encode()))
                 if (parameters.monitor && parameters.monitorTx) {
                     val isUi = ax25Frame.control.frameType == Ax25FrameType.UI
                     val isSup = ax25Frame.control.frameType.isSupervisory
@@ -79,7 +78,7 @@ class Tnc2Emulator(
 
         scope.launch {
             digipeaterEngine.digipeatedFrames.collect { kissFrame ->
-                if (parameters.myCall.call.uppercase() != "N0CALL") outboundKissChannel.send(kissFrame)
+                if (parameters.myCall.call.uppercase() != "N0CALL") _outboundKissFrames.emit(kissFrame)
             }
         }
 
@@ -118,160 +117,143 @@ class Tnc2Emulator(
                     }
                 }.replace(Regex("\n{3,}"), "\n\n")
                 val formatted = if (isFinal && cleanText.isNotEmpty() && !cleanText.endsWith('\n')) "$cleanText\n" else cleanText
-                if (formatted.isNotEmpty()) emitTerminalText(formatted, false)
+                emitTerminalText(formatted, false)
             }
         }
 
         scope.launch {
-            kissFramer.incomingFrames.collect { frame -> handleInboundKissFrame(frame) }
+            kissFramer.incomingFrames.collect { kissFrame ->
+                handleInboundKissFrame(kissFrame)
+            }
         }
+
+        restartBeacon()
     }
 
     fun attachTransport(transport: TncTransport) {
         transportJob?.cancel()
-        transportJob = scope.launch {
-            try {
-                transport.write(byteArrayOf(0xC0.toByte(), 0x00, 0xC0.toByte()))
-            } catch (_: Exception) { }
-            launch(start = CoroutineStart.UNDISPATCHED) {
+        transportJob = scope.launch(Dispatchers.IO) {
+            val writerJob = launch {
                 outboundKissFrames.collect { frame ->
                     transport.write(frame.encode())
-                    delay(100L)
                 }
             }
-            launch {
+            try {
                 transport.readLoop { buffer, length ->
-                    kissFramer.processBytes(buffer.copyOfRange(0, length), length)
+                    kissFramer.processBytes(buffer, length)
                 }
+            } finally {
+                writerJob.cancel()
             }
         }
     }
 
     fun processInput(input: String) {
-        if (input == "\u0003" || input == "\u0018") {
-            if (parameters.operatingMode != TncOperatingMode.COMMAND) {
-                parameters.operatingMode = TncOperatingMode.COMMAND
-                emitTerminalText("\n*** COMMAND MODE\n", false)
-                emitPrompt()
-                return
-            }
-        }
         when (parameters.operatingMode) {
             TncOperatingMode.COMMAND -> {
-                if (parameters.echo) emitTerminalText("\n$input\n", true)
-                val result = commandParser.parseAndExecute(input)
-                if (result.action == CommandAction.ENTER_CONVERSE && parameters.myCall.call.uppercase() == "N0CALL") {
-                    emitTerminalText("\n*** LOCKOUT ERROR: Cannot enter Converse mode using N0CALL. Update your callsign in Settings first.\n", false)
-                    emitPrompt()
-                    return
+                if (parameters.echo) {
+                    emitTerminalText("\n$input\n", true)
                 }
-                if (result.responseText.isNotEmpty()) emitTerminalText("${result.responseText}\n", false)
-                executeCommandAction(result)
-                if (parameters.operatingMode == TncOperatingMode.COMMAND) emitPrompt()
+                val result = commandParser.parseAndExecute(input)
+                emitTerminalText("\n${result.responseText}\n", false)
+
+                when (result.action) {
+                    CommandAction.CONNECT -> {
+                        result.targetCallsign?.let { target ->
+                            stateMachine.connect(target)
+                        }
+                    }
+                    CommandAction.DISCONNECT -> {
+                        stateMachine.disconnect()
+                    }
+                    CommandAction.ENTER_CONVERSE -> {
+                        parameters.operatingMode = TncOperatingMode.CONVERSE
+                    }
+                    else -> {}
+                }
+
+                if (parameters.operatingMode == TncOperatingMode.COMMAND) {
+                    emitPrompt()
+                }
             }
             TncOperatingMode.CONVERSE -> {
-                if (parameters.myCall.call.uppercase() == "N0CALL") {
-                    emitTerminalText("\n*** LOCKOUT ERROR: Cannot transmit over the air with N0CALL. Please set your callsign in Settings.\n", false)
+                if (input == "\u0003" || input.equals("Ctrl+C", ignoreCase = true)) {
                     parameters.operatingMode = TncOperatingMode.COMMAND
-                    emitPrompt()
+                    emitTerminalText("\n*** Returning to Command Mode\ncmd:\n", false)
                     return
                 }
-                if (parameters.echo) emitTerminalText("\n$input\n", true)
-                val bytes = "${input.trimEnd('\r', '\n')}\r".toByteArray(Charsets.US_ASCII)
-                var offset = 0
-                while (offset < bytes.size) {
-                    val end = (offset + parameters.paclen).coerceAtMost(bytes.size)
-                    val chunk = bytes.copyOfRange(offset, end)
-                    if (stateMachine.state.value == Ax25SessionState.CONNECTED) stateMachine.sendData(chunk)
-                    else stateMachine.sendUnnumberedInfo(Ax25Callsign("CQ", 0), chunk)
-                    offset = end
+
+                if (parameters.echo) {
+                    emitTerminalText("\n$input\n", true)
+                }
+
+                if (stateMachine.state.value == Ax25SessionState.CONNECTED) {
+                    val bytes = "$input\r".toByteArray(Charsets.US_ASCII)
+                    stateMachine.sendData(bytes)
+                } else {
+                    emitTerminalText("\n*** Link not connected. Use 'CONNECT <call>' or type Ctrl+C for cmd:\n", false)
                 }
             }
             TncOperatingMode.TRANSPARENT -> {
-                if (parameters.myCall.call.uppercase() == "N0CALL") {
-                    emitTerminalText("\n*** LOCKOUT ERROR: N0CALL transmission blocked.\n", false)
-                    parameters.operatingMode = TncOperatingMode.COMMAND
-                    emitPrompt()
-                    return
+                if (stateMachine.state.value == Ax25SessionState.CONNECTED) {
+                    val bytes = input.toByteArray(Charsets.US_ASCII)
+                    stateMachine.sendData(bytes)
                 }
-                if (stateMachine.state.value == Ax25SessionState.CONNECTED) stateMachine.sendData(input.toByteArray(Charsets.US_ASCII))
             }
         }
     }
 
-    private fun executeCommandAction(result: CommandResult) {
-        when (result.action) {
-            CommandAction.CONNECT -> {
-                if (parameters.myCall.call.uppercase() == "N0CALL") {
-                    emitTerminalText("\n*** ERROR: Cannot connect using N0CALL.\n", false)
-                    return
-                }
-                result.targetCallsign?.let(stateMachine::connect)
-            }
-            CommandAction.DISCONNECT -> stateMachine.disconnect()
-            CommandAction.ENTER_CONVERSE -> if (parameters.myCall.call.uppercase() == "N0CALL") {
-                emitTerminalText("\n*** ERROR: Lockout active for N0CALL.\n", false)
-                parameters.operatingMode = TncOperatingMode.COMMAND
-            } else parameters.operatingMode = TncOperatingMode.CONVERSE
-            CommandAction.ENTER_TRANSPARENT -> if (parameters.myCall.call.uppercase() == "N0CALL") {
-                emitTerminalText("\n*** ERROR: Lockout active for N0CALL.\n", false)
-                parameters.operatingMode = TncOperatingMode.COMMAND
-            } else parameters.operatingMode = TncOperatingMode.TRANSPARENT
-            CommandAction.RESET_PARAMETERS -> kissFramer.reset()
-            else -> Unit
-        }
-    }
+    private fun handleInboundKissFrame(kissFrame: KissFrame) {
+        if (kissFrame.command != KissCommand.DATA) return
+        val rawData = kissFrame.data
+        if (rawData.isEmpty()) return
 
-    private fun handleInboundKissFrame(frame: KissFrame) {
-        if (frame.command == KissCommand.EXIT_KISS) {
-            parameters.operatingMode = TncOperatingMode.COMMAND
-            emitTerminalText("\n*** EXIT KISS MODE\n", false)
-            emitPrompt()
-            return
-        }
-        if (frame.command != KissCommand.DATA || frame.data.isEmpty()) return
-        val decoded = Ax25Frame.decode(frame.data, mode = stateMachine.mode) ?: return
-        mheardBuffer.recordFrame(decoded, port = frame.port)
-        scope.launch { digipeaterEngine.processFrame(decoded) }
+        val ax25Frame = Ax25Frame.decode(rawData, parameters.mode, verifyCrc = false) ?: return
+
+        mheardBuffer.recordFrame(ax25Frame, kissFrame.port)
+
         if (parameters.monitor) {
-            val isUi = decoded.control.frameType == Ax25FrameType.UI
-            val isSup = decoded.control.frameType.isSupervisory
-            val isNodes = decoded.address.destination.call.equals("NODES", ignoreCase = true)
-            val show = (!parameters.monitorOnlyUi || isUi) && (parameters.monitorSupervisory || !isSup) && (parameters.monitorNodes || !isNodes)
-            val remote = stateMachine.remoteCall
-            val isQso = stateMachine.state.value == Ax25SessionState.CONNECTED &&
-                    (decoded.address.source.call.equals(remote.call, true) || decoded.address.destination.call.equals(remote.call, true))
-            if (show && (stateMachine.state.value != Ax25SessionState.CONNECTED || isQso || parameters.monitorAll)) {
-                emitTerminalText(TncMonitorFormatter.format(decoded, isReceived = true, port = frame.port), false)
-            }
+            val isUi = ax25Frame.control.frameType == Ax25FrameType.UI
+            val isSup = ax25Frame.control.frameType.isSupervisory
+            val isNodes = ax25Frame.address.destination.call.equals("NODES", ignoreCase = true)
+
+            if (parameters.monitorOnlyUi && !isUi) return
+            if (!parameters.monitorSupervisory && isSup) return
+            if (!parameters.monitorNodes && isNodes) return
+
+            val formatted = TncMonitorFormatter.format(ax25Frame, isReceived = true, port = kissFrame.port)
+            emitTerminalText(formatted, false)
         }
-        stateMachine.processIncomingFrame(decoded)
+
+        stateMachine.processIncomingFrame(ax25Frame)
     }
 
     private fun restartBeacon() {
         beaconJob?.cancel()
-        if (parameters.beaconIntervalSec <= 0 || parameters.myCall.call.uppercase() == "N0CALL") return
+        if (parameters.beaconIntervalSec <= 0) return
+
         beaconJob = scope.launch {
             while (true) {
                 delay(parameters.beaconIntervalSec * 1000L)
-                if (parameters.myCall.call.uppercase() == "N0CALL") continue
-                val beacon = Ax25Frame(
-                    address = com.terminal.pocketpacketonev12.protocol.ax25.Ax25Address(
-                        destination = Ax25Callsign("BEACON", 0), source = parameters.myCall
-                    ),
-                    control = com.terminal.pocketpacketonev12.protocol.ax25.Ax25Control(
-                        frameType = Ax25FrameType.UI, mode = parameters.mode
-                    ),
-                    info = parameters.beaconText.toByteArray(Charsets.US_ASCII)
+                val beaconPayload = parameters.beaconText.toByteArray(Charsets.US_ASCII)
+                stateMachine.sendUnnumberedInfo(
+                    destination = com.terminal.pocketpacketonev12.protocol.ax25.Ax25Callsign("CQ", 0),
+                    payload = beaconPayload
                 )
-                outboundKissChannel.send(KissFrame(0, KissCommand.DATA, beacon.encode()))
+                if (parameters.monitor) {
+                    emitTerminalText("\n[BEACON SENT]\n", true)
+                }
             }
         }
     }
 
     private fun emitTerminalText(text: String, isTransmitted: Boolean) {
-        scope.launch { _terminalOutput.emit(TerminalLine(text = text, isTransmitted = isTransmitted)) }
+        scope.launch {
+            _terminalOutput.emit(TerminalLine(text = text, isTransmitted = isTransmitted))
+        }
     }
 
-    private fun emitPrompt() = emitTerminalText("\ncmd: ", false)
+    private fun emitPrompt() {
+        emitTerminalText("cmd:", false)
+    }
 }

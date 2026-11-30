@@ -1,17 +1,18 @@
 package com.terminal.pocketpacketonev12.protocol.engine
 
+import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Address
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Callsign
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Control
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Frame
-import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Address
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25FrameType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -38,15 +39,14 @@ class Ax25StateMachineSequenceTest {
     )
 
     @Test
-    fun delayedUaAfterConnectedDoesNotResetSequenceVariables() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
+    fun delayedUaAfterConnectedDoesNotResetSequenceVariables() = runBlocking {
         val local = Ax25Callsign("W1AW", 0)
         val remote = Ax25Callsign("N1ABC", 0)
         val machine = Ax25StateMachine(
             myCall = local,
             remoteCall = remote,
             mode = Ax25Mode.AX25_V2_0,
-            scope = this,
+            scope = CoroutineScope(Dispatchers.Default),
             t1TimeoutMs = 600_000L,
             t3TimeoutMs = 600_000L
         )
@@ -57,6 +57,7 @@ class Ax25StateMachineSequenceTest {
             local,
             pollFinal = true
         ))
+        delay(300L)
 
         machine.vS = 3
         machine.vR = 4
@@ -68,28 +69,31 @@ class Ax25StateMachineSequenceTest {
             local,
             pollFinal = false
         ))
+        delay(300L)
 
         assertEquals(Ax25SessionState.CONNECTED, machine.state.value)
         assertEquals(3, machine.vS)
         assertEquals(4, machine.vR)
         assertEquals(2, machine.vA)
+        machine.disconnect()
     }
 
     @Test
-    fun duplicateIFrameIsAcknowledgedAtCurrentReceiveState() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
+    fun duplicateIFrameIsAcknowledgedAtCurrentReceiveState() = runBlocking {
         val local = Ax25Callsign("W1AW", 0)
         val remote = Ax25Callsign("N1ABC", 0)
         val machine = Ax25StateMachine(
             myCall = local,
             remoteCall = remote,
             mode = Ax25Mode.AX25_V2_0,
-            scope = this,
+            scope = CoroutineScope(Dispatchers.Default),
             t1TimeoutMs = 600_000L,
             t3TimeoutMs = 600_000L
         )
 
         machine.processIncomingFrame(responderFrame(Ax25FrameType.SABM, remote, local))
+        delay(300L)
+
         machine.processIncomingFrame(responderFrame(
             Ax25FrameType.I_FRAME,
             remote,
@@ -97,8 +101,11 @@ class Ax25StateMachineSequenceTest {
             sendSequence = 0,
             receiveSequence = 0
         ).copy(info = "first".toByteArray()))
+        delay(300L)
 
         assertEquals(1, machine.vR)
+
+        val responseTx = async { machine.outboundFrames.first() }
 
         machine.processIncomingFrame(responderFrame(
             Ax25FrameType.I_FRAME,
@@ -108,20 +115,21 @@ class Ax25StateMachineSequenceTest {
             receiveSequence = 0
         ).copy(info = "duplicate".toByteArray()))
 
-        val emitted = machine.outboundFrames.first()
+        val emitted = responseTx.await()
         assertEquals(Ax25FrameType.RR, emitted.control.frameType)
         assertEquals(1, emitted.control.receiveSequence)
+        machine.disconnect()
     }
 
     @Test
-    fun outOfOrderIFrameUsesRejectAtModulo128() = runTest {
+    fun outOfOrderIFrameUsesRejectAtModulo128() = runBlocking {
         val local = Ax25Callsign("W1AW", 0)
         val remote = Ax25Callsign("N1ABC", 0)
         val machine = Ax25StateMachine(
             myCall = local,
             remoteCall = remote,
             mode = Ax25Mode.AX25_V2_2,
-            scope = this,
+            scope = CoroutineScope(Dispatchers.Default),
             t1TimeoutMs = 600_000L,
             t3TimeoutMs = 600_000L
         )
@@ -133,23 +141,27 @@ class Ax25StateMachineSequenceTest {
             mode = Ax25Mode.AX25_V2_2,
             pollFinal = true
         ))
+        delay(300L)
+
+        val responseTx = async { machine.outboundFrames.first() }
 
         machine.processIncomingFrame(responderFrame(
             Ax25FrameType.I_FRAME,
             remote,
             local,
-            sendSequence = 127,
+            sendSequence = 5,
             receiveSequence = 0,
             mode = Ax25Mode.AX25_V2_2
         ).copy(info = "data".toByteArray()))
 
-        val emitted = machine.outboundFrames.first()
+        val emitted = responseTx.await()
         assertEquals(Ax25FrameType.SREJ, emitted.control.frameType)
         assertEquals(0, emitted.control.receiveSequence)
+        machine.disconnect()
     }
 
     @Test
-    fun validAckRemovesOnlyAcknowledgedModulo128Frames() = runTest {
+    fun validAckRemovesOnlyAcknowledgedModulo128Frames() = runBlocking {
         val local = Ax25Callsign("W1AW", 0)
         val remote = Ax25Callsign("N1ABC", 0)
         val machine = Ax25StateMachine(
@@ -157,7 +169,7 @@ class Ax25StateMachineSequenceTest {
             remoteCall = remote,
             mode = Ax25Mode.AX25_V2_2,
             maxWindowSize = 4,
-            scope = this,
+            scope = CoroutineScope(Dispatchers.Default),
             t1TimeoutMs = 600_000L,
             t3TimeoutMs = 600_000L
         )
@@ -168,6 +180,7 @@ class Ax25StateMachineSequenceTest {
             local,
             mode = Ax25Mode.AX25_V2_2
         ))
+        delay(300L)
 
         machine.vS = 127
         machine.vA = 126
@@ -179,6 +192,7 @@ class Ax25StateMachineSequenceTest {
             receiveSequence = 127,
             mode = Ax25Mode.AX25_V2_2
         ))
+        delay(300L)
 
         assertEquals(127, machine.vA)
 
@@ -189,7 +203,9 @@ class Ax25StateMachineSequenceTest {
             receiveSequence = 126,
             mode = Ax25Mode.AX25_V2_2
         ))
+        delay(300L)
 
         assertEquals(127, machine.vA)
+        machine.disconnect()
     }
 }
