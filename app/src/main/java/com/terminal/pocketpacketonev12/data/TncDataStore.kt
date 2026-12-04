@@ -81,23 +81,73 @@ class TncDataStore(private val context: Context) {
         val DCD_SQUELCH = floatPreferencesKey("dcd_squelch")
         val VARA_CALLSIGN = stringPreferencesKey("vara_callsign")
         val VARA_LICENSE_KEY = stringPreferencesKey("vara_license_key")
+
+        // Screen preferences
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
     }
 
-    suspend fun saveParameters(parameters: TncParameterStore) {
-        context.dataStore.edit { prefs ->
-            prefs[PreferencesKeys.MY_CALL] = parameters.myCall.formatted
-            prefs[PreferencesKeys.MY_ALIAS] = parameters.myAlias
-            prefs[PreferencesKeys.AX25_MODE] = parameters.mode.name
-            prefs[PreferencesKeys.PACLEN] = parameters.paclen
-            prefs[PreferencesKeys.MAX_FRAME] = parameters.maxFrame
-            prefs[PreferencesKeys.FRACK] = parameters.frack
-            prefs[PreferencesKeys.RETRY] = parameters.retry
-            prefs[PreferencesKeys.TX_DELAY] = parameters.txDelay
-            prefs[PreferencesKeys.PERSIST] = parameters.persist
-            prefs[PreferencesKeys.SLOT_TIME] = parameters.slotTime
-            prefs[PreferencesKeys.BEACON_INTERVAL] = parameters.beaconIntervalSec
-            prefs[PreferencesKeys.BEACON_TEXT] = parameters.beaconText
+    val keepScreenOnFlow: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.KEEP_SCREEN_ON] ?: true
+    }
+
+    suspend fun saveKeepScreenOn(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.KEEP_SCREEN_ON] = enabled
         }
+    }
+
+    val parametersFlow: Flow<TncParameterStore> = context.dataStore.data.map { preferences ->
+        val store = TncParameterStore()
+        val callStr = preferences[PreferencesKeys.MY_CALL] ?: "N0CALL"
+        store.myCall = try { Ax25Callsign.parse(callStr) } catch (_: Exception) { Ax25Callsign("N0CALL", 0) }
+        store.myAlias = preferences[PreferencesKeys.MY_ALIAS] ?: "WIDE1-1"
+
+        val modeStr = preferences[PreferencesKeys.AX25_MODE] ?: "AX25_V2_0"
+        store.mode = try { Ax25Mode.valueOf(modeStr) } catch (_: Exception) { Ax25Mode.AX25_V2_0 }
+
+        store.paclen = preferences[PreferencesKeys.PACLEN] ?: 128
+        store.maxFrame = preferences[PreferencesKeys.MAX_FRAME] ?: 1
+        store.frack = preferences[PreferencesKeys.FRACK] ?: 7
+        store.retry = preferences[PreferencesKeys.RETRY] ?: 10
+        store.txDelay = preferences[PreferencesKeys.TX_DELAY] ?: 30
+        store.persist = preferences[PreferencesKeys.PERSIST] ?: 63
+        store.slotTime = preferences[PreferencesKeys.SLOT_TIME] ?: 10
+        store.beaconIntervalSec = preferences[PreferencesKeys.BEACON_INTERVAL] ?: 0
+        store.beaconText = preferences[PreferencesKeys.BEACON_TEXT] ?: "Pocket Packet One Mobile TNC"
+        store
+    }
+
+    suspend fun saveParameters(store: TncParameterStore) {
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.MY_CALL] = store.myCall.formatted
+            preferences[PreferencesKeys.MY_ALIAS] = store.myAlias
+            preferences[PreferencesKeys.AX25_MODE] = store.mode.name
+            preferences[PreferencesKeys.PACLEN] = store.paclen
+            preferences[PreferencesKeys.MAX_FRAME] = store.maxFrame
+            preferences[PreferencesKeys.FRACK] = store.frack
+            preferences[PreferencesKeys.RETRY] = store.retry
+            preferences[PreferencesKeys.TX_DELAY] = store.txDelay
+            preferences[PreferencesKeys.PERSIST] = store.persist
+            preferences[PreferencesKeys.SLOT_TIME] = store.slotTime
+            preferences[PreferencesKeys.BEACON_INTERVAL] = store.beaconIntervalSec
+            preferences[PreferencesKeys.BEACON_TEXT] = store.beaconText
+        }
+    }
+
+    val connectionConfigFlow: Flow<SavedConnectionConfig> = context.dataStore.data.map { preferences ->
+        SavedConnectionConfig(
+            connectionType = preferences[PreferencesKeys.CONN_TYPE] ?: "USB_OTG",
+            usbBaud = preferences[PreferencesKeys.USB_BAUD] ?: "9600",
+            btAddress = preferences[PreferencesKeys.BT_ADDRESS] ?: "",
+            btName = preferences[PreferencesKeys.BT_NAME] ?: "",
+            tcpHost = preferences[PreferencesKeys.TCP_HOST] ?: "127.0.0.1",
+            tcpPort = preferences[PreferencesKeys.TCP_PORT] ?: "8000",
+            qttermHost = preferences[PreferencesKeys.QTTERM_HOST] ?: "127.0.0.1",
+            qttermPort = preferences[PreferencesKeys.QTTERM_PORT] ?: "8010",
+            qttermUser = preferences[PreferencesKeys.QTTERM_USER] ?: "",
+            qttermPass = preferences[PreferencesKeys.QTTERM_PASS] ?: "",
+            useKissMode = preferences[PreferencesKeys.USE_KISS] ?: true
+        )
     }
 
     suspend fun saveConnectionConfig(
@@ -113,19 +163,31 @@ class TncDataStore(private val context: Context) {
         qttermPass: String = "",
         useKiss: Boolean = true
     ) {
-        context.dataStore.edit { prefs ->
-            prefs[PreferencesKeys.CONN_TYPE] = type
-            prefs[PreferencesKeys.USB_BAUD] = baud
-            prefs[PreferencesKeys.BT_ADDRESS] = btAddr
-            prefs[PreferencesKeys.BT_NAME] = btName
-            prefs[PreferencesKeys.TCP_HOST] = host
-            prefs[PreferencesKeys.TCP_PORT] = port
-            prefs[PreferencesKeys.QTTERM_HOST] = qttermHost
-            prefs[PreferencesKeys.QTTERM_PORT] = qttermPort
-            prefs[PreferencesKeys.QTTERM_USER] = qttermUser
-            prefs[PreferencesKeys.QTTERM_PASS] = qttermPass
-            prefs[PreferencesKeys.USE_KISS] = useKiss
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.CONN_TYPE] = type
+            preferences[PreferencesKeys.USB_BAUD] = baud
+            preferences[PreferencesKeys.BT_ADDRESS] = btAddr
+            preferences[PreferencesKeys.BT_NAME] = btName
+            preferences[PreferencesKeys.TCP_HOST] = host
+            preferences[PreferencesKeys.TCP_PORT] = port
+            preferences[PreferencesKeys.QTTERM_HOST] = qttermHost
+            preferences[PreferencesKeys.QTTERM_PORT] = qttermPort
+            preferences[PreferencesKeys.QTTERM_USER] = qttermUser
+            preferences[PreferencesKeys.QTTERM_PASS] = qttermPass
+            preferences[PreferencesKeys.USE_KISS] = useKiss
         }
+    }
+
+    val soundModemConfigFlow: Flow<SavedSoundModemConfig> = context.dataStore.data.map { preferences ->
+        SavedSoundModemConfig(
+            soundModemMode = preferences[PreferencesKeys.SOUND_MODEM_MODE] ?: "AFSK_1200",
+            audioSource = preferences[PreferencesKeys.AUDIO_SOURCE] ?: "INTERNAL_MIC_SPEAKER",
+            inputLevel = preferences[PreferencesKeys.INPUT_LEVEL] ?: 0.75f,
+            outputLevel = preferences[PreferencesKeys.OUTPUT_LEVEL] ?: 0.80f,
+            dcdSquelch = preferences[PreferencesKeys.DCD_SQUELCH] ?: 0.30f,
+            varaCallsign = preferences[PreferencesKeys.VARA_CALLSIGN] ?: "",
+            varaLicenseKey = preferences[PreferencesKeys.VARA_LICENSE_KEY] ?: ""
+        )
     }
 
     suspend fun saveSoundModemConfig(
@@ -134,68 +196,17 @@ class TncDataStore(private val context: Context) {
         inputLevel: Float,
         outputLevel: Float,
         dcdSquelch: Float,
-        varaCallsign: String,
-        varaLicenseKey: String
+        varaCallsign: String = "",
+        varaLicenseKey: String = ""
     ) {
-        context.dataStore.edit { prefs ->
-            prefs[PreferencesKeys.SOUND_MODEM_MODE] = mode
-            prefs[PreferencesKeys.AUDIO_SOURCE] = source
-            prefs[PreferencesKeys.INPUT_LEVEL] = inputLevel
-            prefs[PreferencesKeys.OUTPUT_LEVEL] = outputLevel
-            prefs[PreferencesKeys.DCD_SQUELCH] = dcdSquelch
-            prefs[PreferencesKeys.VARA_CALLSIGN] = varaCallsign
-            prefs[PreferencesKeys.VARA_LICENSE_KEY] = varaLicenseKey
+        context.dataStore.edit { preferences ->
+            preferences[PreferencesKeys.SOUND_MODEM_MODE] = mode
+            preferences[PreferencesKeys.AUDIO_SOURCE] = source
+            preferences[PreferencesKeys.INPUT_LEVEL] = inputLevel
+            preferences[PreferencesKeys.OUTPUT_LEVEL] = outputLevel
+            preferences[PreferencesKeys.DCD_SQUELCH] = dcdSquelch
+            preferences[PreferencesKeys.VARA_CALLSIGN] = varaCallsign
+            preferences[PreferencesKeys.VARA_LICENSE_KEY] = varaLicenseKey
         }
     }
-
-    val parametersFlow: Flow<TncParameterStore> = context.dataStore.data
-        .map { prefs ->
-            val store = TncParameterStore()
-            val callStr = prefs[PreferencesKeys.MY_CALL] ?: "N0CALL-0"
-            store.myCall = Ax25Callsign.parse(callStr)
-            store.myAlias = prefs[PreferencesKeys.MY_ALIAS] ?: "WIDE1-1"
-            store.mode = try {
-                Ax25Mode.valueOf(prefs[PreferencesKeys.AX25_MODE] ?: "AX25_V2_0")
-            } catch (_: Exception) {
-                Ax25Mode.AX25_V2_0
-            }
-            store.paclen = prefs[PreferencesKeys.PACLEN] ?: 128
-            store.maxFrame = prefs[PreferencesKeys.MAX_FRAME] ?: 4
-            store.frack = prefs[PreferencesKeys.FRACK] ?: 6
-            store.retry = prefs[PreferencesKeys.RETRY] ?: 10
-            store.txDelay = prefs[PreferencesKeys.TX_DELAY] ?: 30
-            store.persist = prefs[PreferencesKeys.PERSIST] ?: 63
-            store.slotTime = prefs[PreferencesKeys.SLOT_TIME] ?: 10
-            store.beaconIntervalSec = prefs[PreferencesKeys.BEACON_INTERVAL] ?: 0
-            store.beaconText = prefs[PreferencesKeys.BEACON_TEXT] ?: "PocketPacketOne TNC2 Mobile"
-            store
-        }
-
-    val connectionConfigFlow: Flow<SavedConnectionConfig> = context.dataStore.data
-        .map { prefs ->
-            SavedConnectionConfig(
-                connectionType = prefs[PreferencesKeys.CONN_TYPE] ?: "USB_OTG",
-                usbBaud = prefs[PreferencesKeys.USB_BAUD] ?: "9600",
-                btAddress = prefs[PreferencesKeys.BT_ADDRESS] ?: "",
-                btName = prefs[PreferencesKeys.BT_NAME] ?: "",
-                qttermHost = prefs[PreferencesKeys.QTTERM_HOST] ?: "127.0.0.1",
-                qttermPort = prefs[PreferencesKeys.QTTERM_PORT] ?: "8010",
-                qttermUser = prefs[PreferencesKeys.QTTERM_USER] ?: "",
-                qttermPass = prefs[PreferencesKeys.QTTERM_PASS] ?: "",
-                useKissMode = prefs[PreferencesKeys.USE_KISS] ?: true
-            )
-        }
-
-    val soundModemConfigFlow: Flow<SavedSoundModemConfig> = context.dataStore.data
-        .map { prefs ->
-            SavedSoundModemConfig(
-                soundModemMode = prefs[PreferencesKeys.SOUND_MODEM_MODE] ?: "AFSK_1200",
-                audioSource = prefs[PreferencesKeys.AUDIO_SOURCE] ?: "INTERNAL_MIC_SPEAKER",
-                inputLevel = prefs[PreferencesKeys.INPUT_LEVEL] ?: 0.75f,
-                outputLevel = prefs[PreferencesKeys.OUTPUT_LEVEL] ?: 0.80f,
-                dcdSquelch = prefs[PreferencesKeys.DCD_SQUELCH] ?: 0.30f,
-                varaCallsign = prefs[PreferencesKeys.VARA_CALLSIGN] ?: "",
-                varaLicenseKey = prefs[PreferencesKeys.VARA_LICENSE_KEY] ?: ""
-            )
-        }
 }

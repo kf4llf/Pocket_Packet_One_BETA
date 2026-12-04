@@ -26,6 +26,8 @@ class TncParameterStore {
     var digipeat: Boolean = true
 
     var mode: Ax25Mode = Ax25Mode.AX25_V2_0
+
+    @Volatile
     var operatingMode: TncOperatingMode = TncOperatingMode.COMMAND
 
     var paclen: Int = 128         // Packet length bytes (1..256)
@@ -57,6 +59,37 @@ class TncParameterStore {
 
     private val _parameterChangeFlow = MutableStateFlow(System.currentTimeMillis())
     val parameterChangeFlow: StateFlow<Long> = _parameterChangeFlow.asStateFlow()
+
+    fun copyFrom(other: TncParameterStore) {
+        myCall = other.myCall
+        myAlias = other.myAlias
+        digipeat = other.digipeat
+        mode = other.mode
+        operatingMode = other.operatingMode
+        paclen = other.paclen
+        maxFrame = other.maxFrame
+        frack = other.frack
+        retry = other.retry
+        txDelay = other.txDelay
+        persist = other.persist
+        slotTime = other.slotTime
+        echo = other.echo
+        autoFeed = other.autoFeed
+        cr = other.cr
+        lfAdd = other.lfAdd
+        flowControl = other.flowControl
+        monitor = other.monitor
+        monitorTx = other.monitorTx
+        monitorSupervisory = other.monitorSupervisory
+        monitorOnlyUi = other.monitorOnlyUi
+        monitorNodes = other.monitorNodes
+        enableColor = other.enableColor
+        monitorAll = other.monitorAll
+        beaconIntervalSec = other.beaconIntervalSec
+        beaconText = other.beaconText
+        beaconModeEvery = other.beaconModeEvery
+        notifyChanged()
+    }
 
     fun apply1200bdPreset() {
         mode = Ax25Mode.AX25_V2_0

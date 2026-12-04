@@ -32,7 +32,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,7 +51,6 @@ import com.terminal.pocketpacketonev12.transport.QtTermTcpTransport
 import com.terminal.pocketpacketonev12.transport.SoundModemAudioTransport
 import com.terminal.pocketpacketonev12.transport.TcpIpTransport
 import com.terminal.pocketpacketonev12.transport.TncTransport
-import com.terminal.pocketpacketonev12.transport.TransportState
 import com.terminal.pocketpacketonev12.transport.UsbOtgTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,7 +70,7 @@ enum class ConnectionType {
 fun ConnectionSettingsDialog(
     currentTransport: TncTransport?,
     onTransportChanged: (TncTransport) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val dataStore = remember { TncDataStore(context) }
@@ -92,8 +91,8 @@ fun ConnectionSettingsDialog(
     var selectedBluetoothDevice by remember { mutableStateOf<BluetoothDevice?>(null) }
     var hasBluetoothPermission by remember {
         mutableStateOf(
-            android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) ||
+                    (ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED)
         )
     }
 
@@ -138,6 +137,7 @@ fun ConnectionSettingsDialog(
         hasBluetoothPermission = isGranted
     }
 
+    @Suppress("DEPRECATION")
     val bluetoothAdapter = remember { BluetoothAdapter.getDefaultAdapter() }
 
     @SuppressLint("MissingPermission")
@@ -148,32 +148,25 @@ fun ConnectionSettingsDialog(
                 if (bonded != null) {
                     pairedDevices = bonded.toList()
                     CoroutineScope(Dispatchers.Main).launch {
-                        val config = dataStore.connectionConfigFlow.first()
-                        if (config.btAddress.isNotBlank()) {
-                            selectedBluetoothDevice = pairedDevices.find { it.address == config.btAddress }
+                        if (selectedBluetoothDevice == null && pairedDevices.isNotEmpty()) {
+                            selectedBluetoothDevice = pairedDevices.first()
                         }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: SecurityException) {
             }
         }
     }
 
-    LaunchedEffect(selectedType, hasBluetoothPermission) {
-        if (selectedType == ConnectionType.BLUETOOTH) {
-            if (!hasBluetoothPermission && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-                loadPairedDevices()
-            }
+    LaunchedEffect(hasBluetoothPermission) {
+        if (hasBluetoothPermission) {
+            loadPairedDevices()
         }
     }
-
-    val transportState = currentTransport?.state?.collectAsState(initial = TransportState.DISCONNECTED)?.value ?: TransportState.DISCONNECTED
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("TNC Device Connection Menu") },
+        title = { Text("Hardware Connection Profile") },
         text = {
             Column(
                 modifier = Modifier
@@ -181,220 +174,227 @@ fun ConnectionSettingsDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(8.dp)
             ) {
-                Text("Select connection method to attach your TNC hardware:")
+                // Connection Mode Selector
+                Text("Select Hardware Interface Type", fontSize = 12.sp, color = Color(0xFF00E5FF))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = selectedType == ConnectionType.USB_OTG,
+                        onClick = { selectedType = ConnectionType.USB_OTG }
+                    )
+                    Text("USB OTG Hardware TNC (FTDI, Prolific, CH340)")
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = selectedType == ConnectionType.BLUETOOTH,
+                        onClick = {
+                            selectedType = ConnectionType.BLUETOOTH
+                            if (!hasBluetoothPermission && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                            } else {
+                                loadPairedDevices()
+                            }
+                        }
+                    )
+                    Text("Bluetooth Classic SPP (Mobilinkd, TNC-X)")
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = selectedType == ConnectionType.TCP_IP,
+                        onClick = { selectedType = ConnectionType.TCP_IP }
+                    )
+                    Text("TCP KISS Network Socket (Dire Wolf, LinBPQ)")
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = selectedType == ConnectionType.SOUNDMODEM_AUDIO,
+                        onClick = {
+                            selectedType = ConnectionType.SOUNDMODEM_AUDIO
+                            if (!hasAudioPermission) {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    )
+                    Text("Software SoundModem Audio (Internal / USB Audio)")
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = selectedType == ConnectionType.QTTERM,
+                        onClick = {
+                            selectedType = ConnectionType.QTTERM
+                            useKissMode = false // QTTerm uses direct BPQ host stream (Dumb Terminal mode)
+                        }
+                    )
+                    Text("QTTerm TCP / BPQ Host Direct Stream")
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
 
-                ConnectionRadioRow(
-                    selected = selectedType == ConnectionType.USB_OTG,
-                    onClick = { selectedType = ConnectionType.USB_OTG },
-                    label = "USB OTG Serial (FTDI, CP210x, CH340)"
-                )
-                ConnectionRadioRow(
-                    selected = selectedType == ConnectionType.BLUETOOTH,
-                    onClick = { selectedType = ConnectionType.BLUETOOTH },
-                    label = "Bluetooth Classic (SPP TNC / Mobilinkd)"
-                )
-                ConnectionRadioRow(
-                    selected = selectedType == ConnectionType.TCP_IP,
-                    onClick = { selectedType = ConnectionType.TCP_IP },
-                    label = "TCP/IP KISS (Dire Wolf / Network TNC)"
-                )
-                ConnectionRadioRow(
-                    selected = selectedType == ConnectionType.SOUNDMODEM_AUDIO,
-                    onClick = {
-                        selectedType = ConnectionType.SOUNDMODEM_AUDIO
-                        if (!hasAudioPermission) {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                // Engine Isolation Mode Switch (TNC2 KISS vs Direct Pass-Through)
+                if (selectedType != ConnectionType.QTTERM) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1520)),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (useKissMode) "TNC2 KISS Mode Enabled" else "Dumb Terminal / Pass-Through Mode",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = if (useKissMode) Color(0xFF00E5FF) else Color.Yellow
+                                )
+                                Text(
+                                    text = if (useKissMode) "Software AX.25 engine handles link framing and state" else "Raw ASCII text streamed directly to transport",
+                                    fontSize = 11.sp,
+                                    color = Color.Gray
+                                )
+                            }
+                            Switch(
+                                checked = useKissMode,
+                                onCheckedChange = { useKissMode = it }
+                            )
                         }
-                    },
-                    label = "SoundModem Audio (Internal Mic / Speaker / Line-In)"
-                )
-                ConnectionRadioRow(
-                    selected = selectedType == ConnectionType.QTTERM,
-                    onClick = { selectedType = ConnectionType.QTTERM },
-                    label = "QTTerm TCP (Host, Port, User & Password Auth)"
-                )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // KISS Framing / TNC2 Emulator Mode switch for USB / Bluetooth / TCP
-                if (selectedType == ConnectionType.USB_OTG || selectedType == ConnectionType.BLUETOOTH || selectedType == ConnectionType.TCP_IP) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Use KISS Framing Mode", fontSize = 14.sp)
-                            Text(
-                                text = if (useKissMode) "TNC2 Emulator Active (KISS protocol)" else "Dumb Terminal Mode (Raw ASCII pass-through)",
-                                fontSize = 11.sp,
-                                color = Color.Gray
-                            )
-                        }
-                        Switch(checked = useKissMode, onCheckedChange = { useKissMode = it })
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
+                // Dynamic Profile Settings Fields
                 when (selectedType) {
                     ConnectionType.USB_OTG -> {
+                        Text("USB Serial Settings", fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = usbBaud,
                             onValueChange = { usbBaud = it },
-                            label = { Text("Baud Rate (e.g. 9600, 19200, 38400)") },
+                            label = { Text("Baud Rate (Default: 9600)") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
                     }
-                    ConnectionType.BLUETOOTH -> {
-                        Text(
-                            text = "Note: Bluetooth devices must be previously paired in Android System Settings to appear here.",
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(bottom = 6.dp)
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                try {
-                                    context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                                } catch (_: Exception) {
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Open Android Bluetooth Settings")
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Previously Paired Bluetooth TNCs (from host history):")
 
-                        if (!hasBluetoothPermission && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    ConnectionType.BLUETOOTH -> {
+                        Text("Bluetooth SPP Device Pairings", fontWeight = FontWeight.Bold)
+                        if (!hasBluetoothPermission) {
+                            Text("Bluetooth permission required to scan paired TNC devices.", color = Color.Red, fontSize = 12.sp)
                             Button(
-                                onClick = { permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                onClick = {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                                        permissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                             ) {
                                 Text("Grant Bluetooth Permission")
                             }
                         } else if (pairedDevices.isEmpty()) {
-                            Text("No previously paired Bluetooth devices found.", fontSize = 12.sp, modifier = Modifier.padding(4.dp))
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
+                            Text("No paired Bluetooth SPP devices found. Please pair your TNC in Android Bluetooth Settings first.", fontSize = 12.sp, color = Color.Gray)
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                    } catch (_: Exception) {}
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                             ) {
-                                LazyColumn {
-                                    items(pairedDevices) { device ->
-                                        val isSelected = selectedBluetoothDevice?.address == device.address
-                                        @SuppressLint("MissingPermission")
-                                        val deviceName = try { device.name ?: "Unknown Device" } catch (_: SecurityException) { "Paired Device" }
-                                        val deviceAddress = device.address ?: "Unknown Address"
-
-                                        Card(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 2.dp)
-                                                .clickable { selectedBluetoothDevice = device },
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = if (isSelected) Color.DarkGray else Color.LightGray
-                                            )
-                                        ) {
-                                            Text(
-                                                text = "$deviceName\n$deviceAddress",
-                                                modifier = Modifier.padding(8.dp),
-                                                fontSize = 13.sp,
-                                                color = if (isSelected) Color.White else Color.Black
-                                            )
+                                Text("Open Android Bluetooth Settings")
+                            }
+                        } else {
+                            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
+                                items(pairedDevices) { device ->
+                                    val isSelected = device.address == selectedBluetoothDevice?.address
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { selectedBluetoothDevice = device }
+                                            .padding(vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = isSelected,
+                                            onClick = { selectedBluetoothDevice = device }
+                                        )
+                                        Column(modifier = Modifier.padding(start = 4.dp)) {
+                                            @SuppressLint("MissingPermission")
+                                            val devName = device.name ?: "Unknown TNC Device"
+                                            Text(devName, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Text(device.address, fontSize = 11.sp, color = Color.Gray)
                                         }
                                     }
                                 }
                             }
                         }
                     }
+
                     ConnectionType.TCP_IP -> {
+                        Text("TCP KISS Network Settings", fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = tcpHost,
                             onValueChange = { tcpHost = it },
-                            label = { Text("Host IP / Address") },
+                            label = { Text("Server IP / Hostname (e.g. 127.0.0.1)") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         OutlinedTextField(
                             value = tcpPort,
                             onValueChange = { tcpPort = it },
-                            label = { Text("Port (e.g. 8000)") },
+                            label = { Text("TCP KISS Port (Default: 8001 / Dire Wolf)") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
                     }
+
                     ConnectionType.SOUNDMODEM_AUDIO -> {
+                        Text("Software SoundModem Settings", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "SoundModem Audio Mode: Routes transmitted AX.25 packets as AFSK tones directly through the device external speaker and captures receive audio via the microphone.",
+                            text = if (hasAudioPermission) "Microphone permission GRANTED. SoundModem is ready for AFSK audio modulation." else "RECORD_AUDIO permission REQUIRED for AFSK demodulation.",
                             fontSize = 12.sp,
-                            color = Color.DarkGray
+                            color = if (hasAudioPermission) Color(0xFF00FF66) else Color.Red
                         )
-                        if (!hasAudioPermission) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Button(
-                                onClick = { audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                            ) {
-                                Text("Grant Microphone Permission for SoundModem")
-                            }
-                        }
                     }
+
                     ConnectionType.QTTERM -> {
+                        Text("QTTerm TCP / BPQ Host Direct Settings", fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = qttermHost,
                             onValueChange = { qttermHost = it },
-                            label = { Text("BPQ / QTTerm Host IP / Address") },
+                            label = { Text("BPQ Host IP / Address (e.g. 10.0.2.2)") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         OutlinedTextField(
                             value = qttermPort,
                             onValueChange = { qttermPort = it },
-                            label = { Text("Port (e.g. 8010)") },
+                            label = { Text("BPQ Telnet / Host Port (Default: 8010)") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         OutlinedTextField(
                             value = qttermUser,
                             onValueChange = { qttermUser = it },
-                            label = { Text("Username / Callsign") },
+                            label = { Text("BPQ Username / Callsign") },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         OutlinedTextField(
                             value = qttermPass,
                             onValueChange = { qttermPass = it },
-                            label = { Text("Password (Optional)") },
+                            label = { Text("BPQ Password (Optional)") },
+                            visualTransformation = PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation()
+                            singleLine = true
                         )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                Text("Status: $transportState")
-
-                if (transportState == TransportState.CONNECTED) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            CoroutineScope(Dispatchers.IO).launch {
-                                currentTransport?.disconnect()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = Color.Red)
-                    ) {
-                        Text("Disconnect Active TNC / Bluetooth On Demand")
                     }
                 }
             }
@@ -402,17 +402,22 @@ fun ConnectionSettingsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val typeStr = selectedType.name
-                    val btAddr = selectedBluetoothDevice?.address ?: ""
+                    val connTypeStr = selectedType.name
+                    val baudInt = usbBaud.toIntOrNull() ?: 9600
+                    val portInt = tcpPort.toIntOrNull() ?: 8001
+                    val qtPortInt = qttermPort.toIntOrNull() ?: 8010
+
                     @SuppressLint("MissingPermission")
-                    val btName = try { selectedBluetoothDevice?.name ?: "" } catch (_: SecurityException) { "" }
+                    val btAddress = selectedBluetoothDevice?.address ?: ""
+                    @SuppressLint("MissingPermission")
+                    val btDeviceName = selectedBluetoothDevice?.name ?: ""
 
                     CoroutineScope(Dispatchers.IO).launch {
                         dataStore.saveConnectionConfig(
-                            type = typeStr,
+                            type = connTypeStr,
                             baud = usbBaud,
-                            btAddr = btAddr,
-                            btName = btName,
+                            btAddr = btAddress,
+                            btName = btDeviceName,
                             host = tcpHost,
                             port = tcpPort,
                             qttermHost = qttermHost,
@@ -421,64 +426,40 @@ fun ConnectionSettingsDialog(
                             qttermPass = qttermPass,
                             useKiss = useKissMode
                         )
+                    }
 
-                        val newTransport: TncTransport = when (selectedType) {
-                            ConnectionType.USB_OTG -> UsbOtgTransport(context, usbBaud.toIntOrNull() ?: 9600)
-                            ConnectionType.BLUETOOTH -> {
-                                if (selectedBluetoothDevice != null) {
-                                    BluetoothTransport(selectedBluetoothDevice!!)
-                                } else {
-                                    TcpIpTransport(tcpHost, tcpPort.toIntOrNull() ?: 8000)
-                                }
-                            }
-                            ConnectionType.TCP_IP -> TcpIpTransport(tcpHost, tcpPort.toIntOrNull() ?: 8000)
-                            ConnectionType.SOUNDMODEM_AUDIO -> {
-                                val soundConfig = dataStore.soundModemConfigFlow.first()
-                                val isUsb = soundConfig.audioSource == "EXTERNAL_USB_AUDIO"
-                                SoundModemAudioTransport(context, useUsbAudio = isUsb)
-                            }
-                            ConnectionType.QTTERM -> QtTermTcpTransport(
-                                host = qttermHost,
-                                port = qttermPort.toIntOrNull() ?: 8010,
-                                user = qttermUser,
-                                password = qttermPass
-                            )
+                    val newTransport: TncTransport? = when (selectedType) {
+                        ConnectionType.USB_OTG -> UsbOtgTransport(context, baudRate = baudInt)
+                        ConnectionType.BLUETOOTH -> {
+                            selectedBluetoothDevice?.let { dev -> BluetoothTransport(dev) }
                         }
+                        ConnectionType.TCP_IP -> TcpIpTransport(tcpHost, portInt)
+                        ConnectionType.SOUNDMODEM_AUDIO -> SoundModemAudioTransport(context)
+                        ConnectionType.QTTERM -> QtTermTcpTransport(qttermHost, qtPortInt, qttermUser, qttermPass)
+                    }
 
-                        val success = newTransport.connect()
-                        if (success) {
-                            withContext(Dispatchers.Main) {
-                                onTransportChanged(newTransport)
+                    if (newTransport != null) {
+                        CoroutineScope(Dispatchers.IO).launch {
+                            currentTransport?.disconnect()
+                            val success = newTransport.connect()
+                            if (success) {
+                                withContext(Dispatchers.Main) {
+                                    onTransportChanged(newTransport)
+                                }
                             }
                         }
                     }
+
                     onDismiss()
                 }
             ) {
-                Text("Save & Connect")
+                Text("Connect & Apply Profile")
             }
         },
         dismissButton = {
-            OutlinedButton(
-                onClick = {
-                    onDismiss()
-                }
-            ) {
+            OutlinedButton(onClick = onDismiss) {
                 Text("Cancel")
             }
         }
     )
-}
-
-@Composable
-fun ConnectionRadioRow(selected: Boolean, onClick: () -> Unit, label: String) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-    ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Text(text = label, modifier = Modifier.padding(start = 8.dp))
-    }
 }

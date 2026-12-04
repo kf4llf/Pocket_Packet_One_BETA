@@ -1,6 +1,7 @@
 package com.terminal.pocketpacketonev12.ui
 
 import android.app.Activity
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,9 +19,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -89,6 +91,7 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
 
     val terminalLines = remember { mutableStateOf(listOf<TerminalLine>()) }
     var isUserScrolledUp by remember { mutableStateOf(false) }
+    var keepScreenOn by remember { mutableStateOf(true) }
 
     var macroItems by remember {
         mutableStateOf(
@@ -120,9 +123,25 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
         }
     }
 
+    val store = remember { TncDataStore(context) }
+
     LaunchedEffect(Unit) {
         try {
-            val store = TncDataStore(context)
+            store.keepScreenOnFlow.collect { enabled ->
+                keepScreenOn = enabled
+                (context as? Activity)?.window?.run {
+                    if (enabled) {
+                        addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    LaunchedEffect(Unit) {
+        try {
             val config = store.connectionConfigFlow.first()
             useKissMode = config.useKissMode
 
@@ -133,98 +152,108 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
         } catch (_: Exception) {}
     }
 
-    val isDumbTerminal = (currentTransport is QtTermTcpTransport) || (!useKissMode && currentTransport != null)
+    val isDumbTerminal = (currentTransport is QtTermTcpTransport) || (!useKissMode)
 
-    // Collect emulator output once on startup
-    LaunchedEffect(Unit) {
-        coroutineScope.launch {
+    // Ensure Bluetooth / USB / TCP / SoundModem transports in KISS Mode attach to Tnc2Emulator automatically
+    LaunchedEffect(currentTransport, useKissMode) {
+        val transport = currentTransport
+        if (transport != null && transport !is QtTermTcpTransport && useKissMode) {
+            emulator.attachTransport(transport)
+        }
+    }
+
+    // Intercept Back button press
+    BackHandler {
+        showExitConfirmation = true
+    }
+
+    // Scroll instantly to bottom when new terminal output lines arrive
+    LaunchedEffect(terminalLines.value.size) {
+        if (terminalLines.value.isNotEmpty() && !isUserScrolledUp) {
+            listState.scrollToItem(terminalLines.value.size - 1)
+        }
+    }
+
+    // Collect TNC output stream as single source of truth when TNC Emulator is active
+    LaunchedEffect(emulator, isDumbTerminal) {
+        if (!isDumbTerminal) {
             emulator.terminalOutput.collect { line ->
                 terminalLines.value = terminalLines.value + line
             }
         }
     }
 
-    LaunchedEffect(currentTransport, useKissMode) {
-        if (currentTransport != null) {
-            val transport = currentTransport!!
-            if (isDumbTerminal) {
-                coroutineScope.launch(Dispatchers.IO) {
-                    transport.readLoop { buffer, length ->
-                        val text = String(buffer, 0, length, Charsets.US_ASCII)
-                        terminalLines.value = terminalLines.value + TerminalLine(text = text, isTransmitted = false)
+    // Launch readLoop and stream raw BPQ host ASCII terminal text when operating in QTTerm TCP / Dumb Terminal Mode
+    LaunchedEffect(currentTransport, isDumbTerminal) {
+        val transport = currentTransport
+        if (isDumbTerminal && transport != null) {
+            coroutineScope.launch(Dispatchers.IO) {
+                transport.readLoop { rawBuffer, length ->
+                    val text = String(rawBuffer, 0, length, Charsets.US_ASCII)
+                    coroutineScope.launch(Dispatchers.Main) {
+                        terminalLines.value = terminalLines.value + TerminalLine(text = text, type = TerminalLineType.RX)
                     }
                 }
-            } else {
-                emulator.attachTransport(transport)
             }
         }
     }
 
-    val sendAction: (String) -> Unit = { command ->
-        if (isDumbTerminal) {
-            terminalLines.value = terminalLines.value + TerminalLine(text = "\n$command\n", isTransmitted = true)
+    fun sendAction(inputCommand: String) {
+        if (inputCommand.isBlank()) return
+
+        if (isDumbTerminal && currentTransport != null) {
+            terminalLines.value = terminalLines.value + TerminalLine(text = inputCommand, type = TerminalLineType.TX)
+            val bytes = (inputCommand + "\r").toByteArray(Charsets.US_ASCII)
             coroutineScope.launch(Dispatchers.IO) {
-                currentTransport?.write("$command\r".toByteArray(Charsets.US_ASCII))
+                currentTransport?.write(bytes)
             }
         } else {
-            emulator.processInput(command)
+            emulator.processInput(inputCommand)
         }
-    }
-
-    // Auto scroll if user is not scrolled up
-    LaunchedEffect(terminalLines.value.size) {
-        val size = terminalLines.value.size
-        if (!isUserScrolledUp && size > 0) {
-            listState.scrollToItem(size - 1)
-        }
-    }
-
-    BackHandler {
-        showExitConfirmation = true
+        isUserScrolledUp = false
     }
 
     if (showExitConfirmation) {
         AlertDialog(
             onDismissRequest = { showExitConfirmation = false },
-            title = { Text(if (isConnected) "Active Link Session In Progress" else "Exit Pocket Packet One") },
-            text = { Text(if (isConnected) "You are currently connected in an active AX.25 QSO session. Please disconnect cleanly before exiting." else "Are you sure you wish to exit?") },
+            title = { Text("Exit Pocket Packet One") },
+            text = { Text("Are you sure you want to disconnect TNC and close the application?") },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (isConnected) {
-                            emulator.stateMachine.disconnect()
+                        showExitConfirmation = false
+                        coroutineScope.launch {
+                            try {
+                                currentTransport?.disconnect()
+                                val activity = context as? Activity
+                                activity?.let { TncForegroundService.stopService(it) }
+                            } catch (_: Exception) {}
+                            exitProcess(0)
                         }
-                        CoroutineScope(Dispatchers.IO).launch {
-                            currentTransport?.disconnect()
-                        }
-                        TncForegroundService.stopService(context)
-                        (context as? Activity)?.finishAffinity()
-                        exitProcess(0)
                     }
                 ) {
-                    Text(if (isConnected) "Disconnect & Exit" else "Yes, Exit")
+                    Text("Exit App")
                 }
             },
             dismissButton = {
-                Column {
-                    if (!isConnected) {
-                        OutlinedButton(
-                            onClick = {
-                                showExitConfirmation = false
-                                (context as? Activity)?.moveTaskToBack(true)
-                            },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                        ) {
-                            Text("Keep Running in Background")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { showExitConfirmation = false },
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                    ) {
-                        Text("Cancel")
-                    }
+                OutlinedButton(onClick = { showExitConfirmation = false }) {
+                    Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (showBeaconConfig) {
+        BeaconConfigDialog(
+            parameterStore = emulator.parameters,
+            onDismiss = { showBeaconConfig = false },
+            onSave = { intervalSec, text ->
+                emulator.parameters.beaconIntervalSec = intervalSec
+                emulator.parameters.beaconText = text
+                coroutineScope.launch(Dispatchers.IO) {
+                    store.saveParameters(emulator.parameters)
+                }
+                showBeaconConfig = false
             }
         )
     }
@@ -234,37 +263,20 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
             parameterStore = emulator.parameters,
             currentTransport = currentTransport,
             isConnected = isConnected,
-            onTransportChanged = { transport ->
-                currentTransport = transport
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        val config = TncDataStore(context).connectionConfigFlow.first()
-                        useKissMode = config.useKissMode
-                    } catch (_: Exception) {}
-                    if (!isDumbTerminal && transport !is QtTermTcpTransport) {
-                        emulator.attachTransport(transport)
-                    }
+            onTransportChanged = { newTransport ->
+                currentTransport = newTransport
+                val isDumb = (newTransport is QtTermTcpTransport) || (!useKissMode)
+                if (!isDumb) {
+                    emulator.attachTransport(newTransport)
                 }
             },
             onDismiss = { showSettings = false },
             onSave = { updatedStore ->
-                emulator.parameters.myCall = updatedStore.myCall
-                emulator.parameters.myAlias = updatedStore.myAlias
-                emulator.parameters.paclen = updatedStore.paclen
-                emulator.parameters.maxFrame = updatedStore.maxFrame
-                emulator.parameters.frack = updatedStore.frack
-                emulator.parameters.retry = updatedStore.retry
-                emulator.parameters.txDelay = updatedStore.txDelay
-            }
-        )
-    }
-
-    if (showBeaconConfig) {
-        BeaconConfigDialog(
-            parameterStore = emulator.parameters,
-            onDismiss = { showBeaconConfig = false },
-            onSave = { interval, text ->
-                emulator.commandParser.parseAndExecute("BEACON " + (if (interval > 0) "EVERY $interval $text" else "OFF"))
+                emulator.parameters.copyFrom(updatedStore)
+                coroutineScope.launch(Dispatchers.IO) {
+                    store.saveParameters(updatedStore)
+                }
+                showSettings = false
             }
         )
     }
@@ -293,7 +305,7 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
                 ),
                 title = {
                     val modeStr = if (isDumbTerminal) {
-                        "DUMB / TERM"
+                        if (currentTransport is QtTermTcpTransport) "QTTERM TCP" else "DUMB / TERM"
                     } else {
                         when (emulator.parameters.operatingMode) {
                             TncOperatingMode.COMMAND -> "CMD"
@@ -304,7 +316,11 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
                     val stateStr = if (isDumbTerminal) {
                         if (currentTransport?.state?.collectAsState()?.value == com.terminal.pocketpacketonev12.transport.TransportState.CONNECTED) "CONNECTED" else "DISCONNECTED"
                     } else {
-                        currentSessionState.name
+                        if (currentSessionState == Ax25SessionState.CONNECTED) {
+                            "CONNECTED to ${emulator.stateMachine.remoteCall.formatted}"
+                        } else {
+                            currentSessionState.name
+                        }
                     }
                     Text("Pocket Packet One [$modeStr] ($stateStr)", fontSize = 16.sp)
                 },
@@ -326,6 +342,29 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
                     // Beacon Config Button
                     IconButton(onClick = { showBeaconConfig = true }) {
                         Icon(Icons.Default.Notifications, contentDescription = "Beacon Settings")
+                    }
+                    // Keep Screen On Lightbulb Toggle Button
+                    IconButton(
+                        onClick = {
+                            val newKeepOn = !keepScreenOn
+                            keepScreenOn = newKeepOn
+                            (context as? Activity)?.window?.run {
+                                if (newKeepOn) {
+                                    addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                } else {
+                                    clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                                }
+                            }
+                            CoroutineScope(Dispatchers.IO).launch {
+                                store.saveKeepScreenOn(newKeepOn)
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (keepScreenOn) Icons.Default.Lightbulb else Icons.Outlined.Lightbulb,
+                            contentDescription = "Keep Screen On",
+                            tint = if (keepScreenOn) Color(0xFFFFD600) else Color(0xFF808080)
+                        )
                     }
                     // Help Guide Button
                     IconButton(onClick = { showHelp = true }) {
@@ -358,23 +397,32 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(8.dp)
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                        placeholder = { Text("Enter command or text...") },
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            val placeholderText = if (isDumbTerminal) {
+                                if (currentTransport is QtTermTcpTransport) "Type BPQ host command (e.g. C 1 W1AW, B, N)..." else "Type raw ASCII terminal text..."
+                            } else {
+                                when (emulator.parameters.operatingMode) {
+                                    TncOperatingMode.COMMAND -> "Type command (e.g. C W1AW)..."
+                                    TncOperatingMode.CONVERSE -> "Type message..."
+                                    TncOperatingMode.TRANSPARENT -> "Raw stream..."
+                                }
+                            }
+                            Text(placeholderText, color = Color.Gray)
+                        },
                         singleLine = true
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = {
-                            if (inputText.isNotBlank()) {
-                                sendAction(inputText)
-                                inputText = ""
-                            }
+                            sendAction(inputText)
+                            inputText = ""
                         }
                     ) {
                         Text("Send")
@@ -389,59 +437,46 @@ fun TerminalScreen(emulator: Tnc2Emulator) {
                 .padding(innerPadding)
                 .background(Color.Black)
         ) {
-            // SelectionContainer enables unrestricted text selection and copying to clipboard from terminal buffer
-            SelectionContainer {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(8.dp)
-                ) {
-                    items(terminalLines.value) { line ->
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(terminalLines.value, key = { it.id }) { line ->
+                    val lineColor = when (line.type) {
+                        TerminalLineType.TX -> Color(0xFFFF4444)      // Red for sent packets
+                        TerminalLineType.RX -> Color(0xFF00FF66)      // Green for active QSO received packets
+                        TerminalLineType.MONITOR -> Color(0xFF00E5FF) // Teal for background frequency traffic
+                    }
+                    SelectionContainer {
                         Text(
                             text = line.text,
-                            color = if (emulator.parameters.enableColor) {
-                                if (line.isTransmitted) Color.Red else Color.Green
-                            } else {
-                                Color.Green
-                            },
+                            color = lineColor,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            // Floating "New Messages ↓" button with red dot indicator when user scrolls up
             if (isUserScrolledUp) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    contentAlignment = Alignment.BottomEnd
-                ) {
-                    FloatingActionButton(
-                        onClick = {
-                            isUserScrolledUp = false
-                            coroutineScope.launch {
-                                val size = terminalLines.value.size
-                                val lastIdx = (size - 1).coerceAtLeast(0)
-                                listState.scrollToItem(lastIdx)
+                FloatingActionButton(
+                    onClick = {
+                        isUserScrolledUp = false
+                        coroutineScope.launch {
+                            if (terminalLines.value.isNotEmpty()) {
+                                listState.scrollToItem(terminalLines.value.size - 1)
                             }
-                        },
-                        containerColor = Color.DarkGray
-                    ) {
-                        Row(modifier = Modifier.padding(horizontal = 12.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(Color.Red, shape = CircleShape)
-                                    .align(Alignment.CenterVertically)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("New Messages ↓", color = Color.White, fontSize = 12.sp)
                         }
-                    }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp),
+                    shape = CircleShape,
+                    containerColor = Color(0xFF00E5FF),
+                    contentColor = Color.Black
+                ) {
+                    Text("↓", fontSize = 20.sp)
                 }
             }
         }

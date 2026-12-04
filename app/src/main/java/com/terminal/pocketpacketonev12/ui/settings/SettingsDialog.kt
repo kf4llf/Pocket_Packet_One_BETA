@@ -1,23 +1,18 @@
 package com.terminal.pocketpacketonev12.ui.settings
 
 import android.app.Activity
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -34,10 +29,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.terminal.pocketpacketonev12.data.TncDataStore
 import com.terminal.pocketpacketonev12.protocol.ax25.Ax25Callsign
 import com.terminal.pocketpacketonev12.service.TncForegroundService
 import com.terminal.pocketpacketonev12.tnc.TncParameterStore
+import com.terminal.pocketpacketonev12.transport.QtTermTcpTransport
 import com.terminal.pocketpacketonev12.transport.TncTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +46,7 @@ fun SettingsDialog(
     isConnected: Boolean = false,
     onTransportChanged: (TncTransport) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (TncParameterStore) -> Unit
+    onSave: (TncParameterStore) -> Unit,
 ) {
     val context = LocalContext.current
     var callsign by remember { mutableStateOf(parameterStore.myCall.formatted) }
@@ -63,21 +58,17 @@ fun SettingsDialog(
     var txDelay by remember { mutableStateOf(parameterStore.txDelay.toString()) }
     var persist by remember { mutableStateOf(parameterStore.persist.toString()) }
     var slotTime by remember { mutableStateOf(parameterStore.slotTime.toString()) }
-    var echo by remember { mutableStateOf(parameterStore.echo) }
-    var beaconInterval by remember { mutableStateOf(parameterStore.beaconIntervalSec.toString()) }
-    var beaconText by remember { mutableStateOf(parameterStore.beaconText) }
 
-    // QtTermTCP / BPQ Monitor Preferences
     var monitor by remember { mutableStateOf(parameterStore.monitor) }
     var monitorTx by remember { mutableStateOf(parameterStore.monitorTx) }
     var monitorSupervisory by remember { mutableStateOf(parameterStore.monitorSupervisory) }
-    var monitorOnlyUi by remember { mutableStateOf(parameterStore.monitorOnlyUi) }
     var monitorNodes by remember { mutableStateOf(parameterStore.monitorNodes) }
-    var enableColor by remember { mutableStateOf(parameterStore.enableColor) }
 
     var showConnectionDialog by remember { mutableStateOf(false) }
     var showSoundModemDialog by remember { mutableStateOf(false) }
     var showExitWarning by remember { mutableStateOf(false) }
+
+    val isQtTerm = currentTransport is QtTermTcpTransport
 
     if (showConnectionDialog) {
         ConnectionSettingsDialog(
@@ -89,7 +80,6 @@ fun SettingsDialog(
 
     if (showSoundModemDialog) {
         SoundModemSettingsDialog(
-            parameterStore = parameterStore,
             isConnected = isConnected,
             onDismiss = { showSoundModemDialog = false },
             onSave = { _, _, _, _, _ -> }
@@ -134,11 +124,32 @@ fun SettingsDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(8.dp)
             ) {
+                // Active Connection Profile Banner
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1520)),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "ACTIVE ISOLATED ENGINE MODE",
+                            color = Color(0xFF00E5FF),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isQtTerm) "QTTerm TCP / BPQ Host Mode (Direct Pass-Through)" else "TNC2 KISS Mode (Software AX.25 Engine)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 OutlinedButton(
                     onClick = { showConnectionDialog = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Configure Hardware Connections (USB/BT/TCP)")
+                    Text("Configure Hardware Connections (USB/BT/TCP/QTTerm)")
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
@@ -151,6 +162,15 @@ fun SettingsDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
+
+                if (isQtTerm) {
+                    Text(
+                        text = "Note: In QTTerm TCP Mode, BPQ Node handles AX.25 link parameters on the host server. Local TNC2 parameters (PACLEN, MAXFRAME, FRACK) are safely bypassed.",
+                        fontSize = 12.sp,
+                        color = Color.Gray,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
 
                 SettingHelpRow(
                     title = "MYCALL",
@@ -180,251 +200,113 @@ fun SettingsDialog(
                     )
                 }
 
-                SettingHelpRow(
-                    title = "PACLEN",
-                    description = "Maximum packet payload size (in bytes) before chunking transmitted text into multiple frames.",
-                    recommended = "128 bytes for 1200bd VHF, 256 bytes for 9600bd UHF / Vara FM."
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Packet Monitor Options", fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = paclen,
-                        onValueChange = { paclen = it },
-                        label = { Text("PACLEN (Packet Payload Length)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
+                    Text("Enable Global Packet Monitor", modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = monitor, onCheckedChange = { monitor = it })
                 }
 
-                SettingHelpRow(
-                    title = "MAXFRAME",
-                    description = "Sliding window size k: Maximum unacknowledged frames in flight simultaneously before waiting for ACK.",
-                    recommended = "1..4 frames for 1200bd (Mod-8), 7 frames for 9600bd / AX.25 v2.2 (Mod-128)."
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = maxFrame,
-                        onValueChange = { maxFrame = it },
-                        label = { Text("MAXFRAME (Window Size k)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
+                    Text("Monitor Transmitted Frames (TX)", modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = monitorTx, onCheckedChange = { monitorTx = it }, enabled = monitor)
                 }
 
-                SettingHelpRow(
-                    title = "FRACK",
-                    description = "T1 Acknowledgement Timer (in seconds). Time waited for frame ACK before triggering retransmission.",
-                    recommended = "7 seconds for VHF packet links to prevent premature collision retransmissions."
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = frack,
-                        onValueChange = { frack = it },
-                        label = { Text("FRACK (T1 ACK Timer Sec)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
+                    Text("Monitor Supervisory Frames (RR/REJ)", modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = monitorSupervisory, onCheckedChange = { monitorSupervisory = it }, enabled = monitor)
                 }
 
-                SettingHelpRow(
-                    title = "RETRY",
-                    description = "N2 Maximum Retries: Total number of retransmissions before declaring link failure.",
-                    recommended = "10 retries default for TNC2 and NetROM nodes."
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
-                        value = retry,
-                        onValueChange = { retry = it },
-                        label = { Text("RETRY (N2 Max Retries)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-
-                SettingHelpRow(
-                    title = "TXDELAY",
-                    description = "Transmitter PTT key-up stabilization delay (in 10ms increments) before audio data begins.",
-                    recommended = "30 (300ms) for mechanical relays / tube radios, 10..20 (100-200ms) for solid state radios."
-                ) {
-                    OutlinedTextField(
-                        value = txDelay,
-                        onValueChange = { txDelay = it },
-                        label = { Text("TXDELAY (Key-up Delay x10ms)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-
-                SettingHelpRow(
-                    title = "PERSIST",
-                    description = "CSMA P-persistence probability threshold (0..255) for random channel access backoff.",
-                    recommended = "63 (25% probability) default for shared 1200bd packet channels."
-                ) {
-                    OutlinedTextField(
-                        value = persist,
-                        onValueChange = { persist = it },
-                        label = { Text("PERSIST (P-Persistence 0-255)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-
-                SettingHelpRow(
-                    title = "SLOTTIME",
-                    description = "CSMA Slot Time (in 10ms increments): Time interval between channel availability checks.",
-                    recommended = "10 (100ms) default for TNC2 and Kantronics hardware."
-                ) {
-                    OutlinedTextField(
-                        value = slotTime,
-                        onValueChange = { slotTime = it },
-                        label = { Text("SLOTTIME (Slot Time x10ms)") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
-                }
-
-                SettingHelpRow(
-                    title = "Beacon",
-                    description = "Configures periodic unnumbered UI beacon broadcast transmissions over the air.",
-                    recommended = "EVERY 300 seconds (5 minutes) for APRS / mobile status reporting; 0 to disable."
-                ) {
-                    Column {
-                        OutlinedTextField(
-                            value = beaconInterval,
-                            onValueChange = { beaconInterval = it },
-                            label = { Text("Beacon Interval (Seconds, 0=Off)") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = beaconText,
-                            onValueChange = { beaconText = it },
-                            label = { Text("Beacon Text") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                    }
+                    Text("Monitor NETROM NODES Broadcasts", modifier = Modifier.weight(1f), fontSize = 13.sp)
+                    Switch(checked = monitorNodes, onCheckedChange = { monitorNodes = it }, enabled = monitor)
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                SettingHelpRow(
-                    title = "Command Echo",
-                    description = "Displays typed command text locally in the terminal window.",
-                    recommended = "ON for local terminal visibility."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                if (!isQtTerm) {
+                    SettingHelpRow(
+                        title = "PACLEN",
+                        description = "Maximum packet payload size (in bytes) before chunking transmitted text into multiple frames.",
+                        recommended = "128 bytes for 1200bd VHF, 256 bytes for 9600bd UHF / Vara FM."
                     ) {
-                        Text("Command Echo", modifier = Modifier.weight(1f))
-                        Switch(checked = echo, onCheckedChange = { echo = it })
+                        OutlinedTextField(
+                            value = paclen,
+                            onValueChange = { paclen = it },
+                            label = { Text("PACLEN (Packet Payload Length)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
                     }
-                }
 
-                Spacer(modifier = Modifier.height(12.dp))
-                Text("Monitor Preferences:", fontSize = 14.sp)
-
-                SettingHelpRow(
-                    title = "Global Monitor",
-                    description = "Enables over-the-air packet monitor logging in the main terminal window.",
-                    recommended = "ON for full packet traffic visibility."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                    SettingHelpRow(
+                        title = "MAXFRAME",
+                        description = "Sliding window size k: Maximum unacknowledged frames in flight simultaneously before waiting for ACK.",
+                        recommended = "1..4 frames for 1200bd (Mod-8), 7 frames for 9600bd / AX.25 v2.2 (Mod-128)."
                     ) {
-                        Text("Enable Global Monitor", modifier = Modifier.weight(1f))
-                        Switch(checked = monitor, onCheckedChange = { monitor = it })
+                        OutlinedTextField(
+                            value = maxFrame,
+                            onValueChange = { maxFrame = it },
+                            label = { Text("MAXFRAME (Window Size k)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
                     }
-                }
 
-                SettingHelpRow(
-                    title = "Monitor TX",
-                    description = "Monitors and displays packets transmitted by your local station in red font.",
-                    recommended = "ON to view outbound transmissions."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                    SettingHelpRow(
+                        title = "FRACK",
+                        description = "T1 Acknowledgement Timer (in seconds). Time waited for frame ACK before triggering retransmission.",
+                        recommended = "7..15 seconds for VHF packet links to prevent premature collision retransmissions."
                     ) {
-                        Text("Monitor TX (Transmitted Frames)", modifier = Modifier.weight(1f))
-                        Switch(checked = monitorTx, onCheckedChange = { monitorTx = it })
+                        OutlinedTextField(
+                            value = frack,
+                            onValueChange = { frack = it },
+                            label = { Text("FRACK (T1 ACK Timer Sec)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
                     }
-                }
 
-                SettingHelpRow(
-                    title = "Monitor Supervisory",
-                    description = "Includes supervisory RR (Receive Ready) and REJ (Reject) control frames in monitor logging.",
-                    recommended = "ON for deep protocol debugging, OFF for clean chat view."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                    SettingHelpRow(
+                        title = "RETRY",
+                        description = "N2 Retry limit: Number of retries before link failure timeout.",
+                        recommended = "10 retries for standard amateur packet links."
                     ) {
-                        Text("Monitor Supervisory Frames (RR, REJ)", modifier = Modifier.weight(1f))
-                        Switch(checked = monitorSupervisory, onCheckedChange = { monitorSupervisory = it })
+                        OutlinedTextField(
+                            value = retry,
+                            onValueChange = { retry = it },
+                            label = { Text("RETRY (N2 Max Retries)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
                     }
-                }
 
-                SettingHelpRow(
-                    title = "Only Monitor UI",
-                    description = "Filters monitor output to display only Unnumbered Information (UI) beacon frames.",
-                    recommended = "OFF for full connected QSO visibility, ON for APRS beacon listening."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                    SettingHelpRow(
+                        title = "TXDELAY",
+                        description = "Transmitter key-up delay (in 10ms steps) before transmitting data tones.",
+                        recommended = "30 = 300ms for standard VHF analog transceivers."
                     ) {
-                        Text("Only Monitor UI Frames", modifier = Modifier.weight(1f))
-                        Switch(checked = monitorOnlyUi, onCheckedChange = { monitorOnlyUi = it })
+                        OutlinedTextField(
+                            value = txDelay,
+                            onValueChange = { txDelay = it },
+                            label = { Text("TXDELAY (Transmitter Keyup Delay)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
                     }
-                }
-
-                SettingHelpRow(
-                    title = "Monitor NODES",
-                    description = "Monitors periodic NetROM NODES network routing broadcast frames.",
-                    recommended = "OFF to prevent screen clutter from background node broadcasts."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Monitor NODES Broadcasts", modifier = Modifier.weight(1f))
-                        Switch(checked = monitorNodes, onCheckedChange = { monitorNodes = it })
-                    }
-                }
-
-                SettingHelpRow(
-                    title = "Font Colour",
-                    description = "Toggles color-coded terminal text formatting (Red for TX, Green for RX).",
-                    recommended = "ON for clear visual separation between sent and received messages."
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Enable Font Colour (Red TX / Green RX)", modifier = Modifier.weight(1f))
-                        Switch(checked = enableColor, onCheckedChange = { enableColor = it })
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Exit App Button
-                Button(
-                    onClick = {
-                        if (isConnected) {
-                            showExitWarning = true
-                        } else {
-                            CoroutineScope(Dispatchers.IO).launch {
-                                currentTransport?.disconnect()
-                            }
-                            TncForegroundService.stopService(context)
-                            (context as? Activity)?.finishAffinity()
-                            exitProcess(0)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Red)
-                ) {
-                    Text("Exit App & Disconnect Bluetooth", color = Color.White)
                 }
             }
         },
@@ -433,42 +315,28 @@ fun SettingsDialog(
                 onClick = {
                     try {
                         parameterStore.myCall = Ax25Callsign.parse(callsign)
-                        parameterStore.myAlias = alias.uppercase()
-                        parameterStore.paclen = paclen.toIntOrNull() ?: parameterStore.paclen
-                        parameterStore.maxFrame = maxFrame.toIntOrNull() ?: parameterStore.maxFrame
-                        parameterStore.frack = frack.toIntOrNull() ?: parameterStore.frack
-                        parameterStore.retry = retry.toIntOrNull() ?: parameterStore.retry
-                        parameterStore.txDelay = txDelay.toIntOrNull() ?: parameterStore.txDelay
-                        parameterStore.persist = persist.toIntOrNull() ?: parameterStore.persist
-                        parameterStore.slotTime = slotTime.toIntOrNull() ?: parameterStore.slotTime
-                        parameterStore.echo = echo
-                        parameterStore.beaconIntervalSec = beaconInterval.toIntOrNull() ?: 0
-                        parameterStore.beaconText = beaconText
+                    } catch (_: Exception) {}
+                    parameterStore.myAlias = alias
+                    parameterStore.monitor = monitor
+                    parameterStore.monitorTx = monitorTx
+                    parameterStore.monitorSupervisory = monitorSupervisory
+                    parameterStore.monitorNodes = monitorNodes
+                    parameterStore.paclen = paclen.toIntOrNull() ?: 128
+                    parameterStore.maxFrame = maxFrame.toIntOrNull() ?: 1
+                    parameterStore.frack = frack.toIntOrNull() ?: 7
+                    parameterStore.retry = retry.toIntOrNull() ?: 10
+                    parameterStore.txDelay = txDelay.toIntOrNull() ?: 30
+                    parameterStore.persist = persist.toIntOrNull() ?: 63
+                    parameterStore.slotTime = slotTime.toIntOrNull() ?: 10
 
-                        parameterStore.monitor = monitor
-                        parameterStore.monitorTx = monitorTx
-                        parameterStore.monitorSupervisory = monitorSupervisory
-                        parameterStore.monitorOnlyUi = monitorOnlyUi
-                        parameterStore.monitorNodes = monitorNodes
-                        parameterStore.enableColor = enableColor
-
-                        parameterStore.notifyChanged()
-
-                        CoroutineScope(Dispatchers.IO).launch {
-                            TncDataStore(context).saveParameters(parameterStore)
-                        }
-
-                        onSave(parameterStore)
-                    } catch (_: Exception) {
-                    }
-                    onDismiss()
+                    onSave(parameterStore)
                 }
             ) {
-                Text("Save Settings & Parameters")
+                Text("Save Settings")
             }
         },
         dismissButton = {
-            androidx.compose.material3.TextButton(onClick = onDismiss) {
+            OutlinedButton(onClick = onDismiss) {
                 Text("Cancel")
             }
         }
@@ -477,54 +345,17 @@ fun SettingsDialog(
 
 @Composable
 fun SettingHelpRow(
-    title: String,
+    title: String = "",
     description: String,
     recommended: String,
     content: @Composable () -> Unit
 ) {
-    var showHelpDialog by remember { mutableStateOf(false) }
-
-    if (showHelpDialog) {
-        AlertDialog(
-            onDismissRequest = { showHelpDialog = false },
-            title = { Text("Parameter Help: $title") },
-            text = {
-                Column {
-                    Text(text = "What it does:", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF00E5FF))
-                    Text(text = description, fontSize = 13.sp, color = Color.White)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(text = "Recommended Settings:", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFFF6D00))
-                    Text(text = recommended, fontSize = 13.sp, color = Color.LightGray)
-                }
-            },
-            confirmButton = {
-                Button(onClick = { showHelpDialog = false }) {
-                    Text("Back to Settings")
-                }
-            }
-        )
-    }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
-    ) {
-        Box(modifier = Modifier.weight(1f)) {
-            content()
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        if (title.isNotEmpty()) {
+            Text(text = title, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF), fontSize = 12.sp)
         }
-        IconButton(
-            onClick = { showHelpDialog = true },
-            modifier = Modifier.padding(start = 4.dp).size(36.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .background(Color(0xFF162235), shape = CircleShape)
-                    .border(1.dp, Color(0xFF00E5FF), shape = CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("?", color = Color(0xFF00E5FF), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            }
-        }
+        content()
+        Text(text = description, fontSize = 11.sp, color = Color.Gray, modifier = Modifier.padding(start = 4.dp, top = 2.dp))
+        Text(text = "Recommended: $recommended", fontSize = 11.sp, color = Color(0xFF00E5FF), modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
     }
 }
