@@ -10,11 +10,9 @@ data class Ax25Control(
     val sendSequence: Int = 0, // N(S)
     val receiveSequence: Int = 0, // N(R)
     val pollFinal: Boolean = false, // P/F bit
-    val mode: Ax25Mode = Ax25Mode.AX25_V2_0
+    val mode: Ax25Mode = Ax25Mode.AX25_V2_0,
+    val bytesConsumed: Int = if (mode == Ax25Mode.AX25_V2_2 && (frameType.isInformation || frameType.isSupervisory)) 2 else 1
 ) {
-
-    val bytesConsumed: Int
-        get() = if (mode == Ax25Mode.AX25_V2_2 && (frameType.isInformation || frameType.isSupervisory)) 2 else 1
 
     /**
      * Encodes this control structure into raw AX.25 control byte(s).
@@ -87,22 +85,34 @@ data class Ax25Control(
 
     companion object {
         /**
-         * Decodes control bytes from raw data.
+         * Decodes control bytes from raw data with dynamic Modulo-8 vs Modulo-128 PID alignment auto-detection.
          */
-        fun decode(data: ByteArray, offset: Int = 0, mode: Ax25Mode = Ax25Mode.AX25_V2_0): Ax25Control {
+        fun decode(data: ByteArray, offset: Int = 0, configuredMode: Ax25Mode = Ax25Mode.AX25_V2_0): Ax25Control {
             require(data.size > offset) { "AX.25 control decoding requires at least 1 byte" }
 
             val b1 = data[offset].toInt() and 0xFF
 
+            // Auto-detect Modulo-128 vs Modulo-8 based on PID alignment byte at offset + 1
+            val isMod128 = if (configuredMode == Ax25Mode.AX25_V2_2) {
+                // If offset + 1 is PID 0xF0 / 0xCF / 0xCD, this frame uses 1 control byte (Modulo-8)
+                if (data.size > offset + 1) {
+                    val b2 = data[offset + 1].toInt() and 0xFF
+                    b2 != 0xF0 && b2 != 0xCF && b2 != 0xCD
+                } else true
+            } else false
+
+            val activeMode = if (isMod128) Ax25Mode.AX25_V2_2 else Ax25Mode.AX25_V2_0
+
             if ((b1 and 0x01) == 0) { // I-Frame
-                return if (mode == Ax25Mode.AX25_V2_2 && data.size > offset + 1) {
+                return if (activeMode == Ax25Mode.AX25_V2_2 && data.size > offset + 1) {
                     val b2 = data[offset + 1].toInt() and 0xFF
                     Ax25Control(
                         frameType = Ax25FrameType.I_FRAME,
                         sendSequence = (b1 ushr 1) and 0x7F,
                         receiveSequence = (b2 ushr 1) and 0x7F,
                         pollFinal = (b2 and 0x01) != 0,
-                        mode = mode
+                        mode = activeMode,
+                        bytesConsumed = 2
                     )
                 } else {
                     Ax25Control(
@@ -110,7 +120,8 @@ data class Ax25Control(
                         sendSequence = (b1 ushr 1) and 0x07,
                         receiveSequence = (b1 ushr 5) and 0x07,
                         pollFinal = (b1 and 0x10) != 0,
-                        mode = Ax25Mode.AX25_V2_0
+                        mode = Ax25Mode.AX25_V2_0,
+                        bytesConsumed = 1
                     )
                 }
             } else if ((b1 and 0x03) == 0x01) { // S-Frame
@@ -123,14 +134,15 @@ data class Ax25Control(
                     else -> Ax25FrameType.RR
                 }
 
-                return if (mode == Ax25Mode.AX25_V2_2 && data.size > offset + 1) {
+                return if (activeMode == Ax25Mode.AX25_V2_2 && data.size > offset + 1) {
                     val b2 = data[offset + 1].toInt() and 0xFF
                     Ax25Control(
                         frameType = type,
                         sendSequence = 0,
                         receiveSequence = (b2 ushr 1) and 0x7F,
                         pollFinal = (b2 and 0x01) != 0,
-                        mode = mode
+                        mode = activeMode,
+                        bytesConsumed = 2
                     )
                 } else {
                     Ax25Control(
@@ -138,7 +150,8 @@ data class Ax25Control(
                         sendSequence = 0,
                         receiveSequence = (b1 ushr 5) and 0x07,
                         pollFinal = (b1 and 0x10) != 0,
-                        mode = Ax25Mode.AX25_V2_0
+                        mode = Ax25Mode.AX25_V2_0,
+                        bytesConsumed = 1
                     )
                 }
             } else { // U-Frame
@@ -161,7 +174,8 @@ data class Ax25Control(
                     sendSequence = 0,
                     receiveSequence = 0,
                     pollFinal = pf,
-                    mode = mode
+                    mode = activeMode,
+                    bytesConsumed = 1
                 )
             }
         }

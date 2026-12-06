@@ -24,7 +24,8 @@ import kotlinx.coroutines.launch
 
 /**
  * TNC2 / Kantronics / Dire Wolf / AX25Toolkit (ax25tnc) compliant Software TNC Emulator Engine.
- * Supports distinct color categories: Red (TX), Green (RX active QSO), and Teal (Monitor background traffic).
+ * Configured for slow 1200bd simplex RF networks with a 60-second partial line assembly timeout
+ * to handle busy channel delays, CSMA backoffs, and multi-frame retries without text fragmentation.
  */
 class Tnc2Emulator(
     val parameters: TncParameterStore = TncParameterStore(),
@@ -44,6 +45,10 @@ class Tnc2Emulator(
 
     private var transportJob: Job? = null
     private var beaconJob: Job? = null
+
+    // Multi-frame stream line assembler (60-second RF delay tolerance)
+    private val rxStreamBuilder = StringBuilder()
+    private var flushJob: Job? = null
 
     init {
         scope.launch {
@@ -95,11 +100,13 @@ class Tnc2Emulator(
                         emitTerminalText("\n*** CONNECTED to ${stateMachine.remoteCall.formatted} (CONVERSE Mode - Type Ctrl+C for cmd:)\n", TerminalLineType.RX)
                     }
                     Ax25SessionState.DISCONNECTED -> {
+                        flushRxStreamBuffer()
                         parameters.operatingMode = TncOperatingMode.COMMAND
                         emitTerminalText("\n*** Disconnected from ${stateMachine.remoteCall.formatted}\n", TerminalLineType.RX)
                         emitPrompt()
                     }
                     Ax25SessionState.REJECT_TIMED_OUT -> {
+                        flushRxStreamBuffer()
                         parameters.operatingMode = TncOperatingMode.COMMAND
                         emitTerminalText("\n*** TIMEOUT / LINK FAILURE\n", TerminalLineType.TX)
                         emitPrompt()
@@ -111,18 +118,7 @@ class Tnc2Emulator(
 
         scope.launch {
             stateMachine.receivedData.collect { (bytes, isFinal) ->
-                val text = String(bytes, Charsets.US_ASCII)
-                val cleanText = buildString {
-                    for (ch in text) {
-                        when {
-                            ch == '\r' -> append('\n')
-                            ch == '\n' || ch == '\t' || ch.code in 32..126 -> append(ch)
-                            else -> append(' ')
-                        }
-                    }
-                }.replace(Regex("\n{3,}"), "\n\n")
-                val formatted = if (isFinal && cleanText.isNotEmpty() && !cleanText.endsWith('\n')) "$cleanText\n" else cleanText
-                emitTerminalText(formatted, TerminalLineType.RX)
+                processIncomingRxBytes(bytes, isFinal)
             }
         }
 
@@ -133,6 +129,54 @@ class Tnc2Emulator(
         }
 
         restartBeacon()
+    }
+
+    private fun processIncomingRxBytes(bytes: ByteArray, isFinal: Boolean) {
+        val text = String(bytes, Charsets.US_ASCII)
+        for (ch in text) {
+            when {
+                ch == '\r' -> {
+                    rxStreamBuilder.append('\n')
+                    flushRxStreamBuffer()
+                }
+                ch == '\n' -> {
+                    if (rxStreamBuilder.isNotEmpty() && rxStreamBuilder.last() == '\n') {
+                        // ignore redundant LF after CR
+                    } else {
+                        rxStreamBuilder.append('\n')
+                        flushRxStreamBuffer()
+                    }
+                }
+                ch == '\t' || ch.code in 32..126 -> {
+                    rxStreamBuilder.append(ch)
+                }
+                else -> {
+                    rxStreamBuilder.append(' ')
+                }
+            }
+        }
+
+        if (rxStreamBuilder.endsWith("\n") || isFinal) {
+            flushRxStreamBuffer()
+        }
+
+        flushJob?.cancel()
+        if (rxStreamBuilder.isNotEmpty()) {
+            flushJob = scope.launch {
+                // 60-second partial line buffer timeout for slow 1200bd RF links with CSMA/retry delays
+                delay(60000L)
+                if (rxStreamBuilder.isNotEmpty()) {
+                    flushRxStreamBuffer()
+                }
+            }
+        }
+    }
+
+    private fun flushRxStreamBuffer() {
+        if (rxStreamBuilder.isEmpty()) return
+        val line = rxStreamBuilder.toString()
+        rxStreamBuilder.clear()
+        emitTerminalText(line, TerminalLineType.RX)
     }
 
     fun attachTransport(transport: TncTransport) {

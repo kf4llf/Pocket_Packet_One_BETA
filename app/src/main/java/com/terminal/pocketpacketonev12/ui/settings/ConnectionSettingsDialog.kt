@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.OutlinedButton
@@ -32,6 +33,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,7 @@ import com.terminal.pocketpacketonev12.transport.QtTermTcpTransport
 import com.terminal.pocketpacketonev12.transport.SoundModemAudioTransport
 import com.terminal.pocketpacketonev12.transport.TcpIpTransport
 import com.terminal.pocketpacketonev12.transport.TncTransport
+import com.terminal.pocketpacketonev12.transport.TransportState
 import com.terminal.pocketpacketonev12.transport.UsbOtgTransport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,7 @@ enum class ConnectionType {
 @Composable
 fun ConnectionSettingsDialog(
     currentTransport: TncTransport?,
+    isConnected: Boolean = false,
     onTransportChanged: (TncTransport) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -89,6 +93,13 @@ fun ConnectionSettingsDialog(
 
     var pairedDevices by remember { mutableStateOf<List<BluetoothDevice>>(emptyList()) }
     var selectedBluetoothDevice by remember { mutableStateOf<BluetoothDevice?>(null) }
+    var showDisconnectWarning by remember { mutableStateOf(false) }
+    var pendingApplyTransport by remember { mutableStateOf<TncTransport?>(null) }
+
+    val currentTransportState = currentTransport?.state?.collectAsState()?.value
+    val isTransportConnected = currentTransportState == TransportState.CONNECTED
+    val isTransportActive = currentTransport != null
+
     var hasBluetoothPermission by remember {
         mutableStateOf(
             (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) ||
@@ -108,7 +119,7 @@ fun ConnectionSettingsDialog(
         hasAudioPermission = isGranted
     }
 
-    // Load persisted connection settings on startup
+    // Load persisted connection settings on startup and pre-select last known profile
     LaunchedEffect(Unit) {
         try {
             val config = dataStore.connectionConfigFlow.first()
@@ -127,6 +138,22 @@ fun ConnectionSettingsDialog(
             qttermUser = config.qttermUser
             qttermPass = config.qttermPass
             useKissMode = config.useKissMode
+
+            if (config.btAddress.isNotBlank()) {
+                @Suppress("DEPRECATION")
+                val btAdapter = BluetoothAdapter.getDefaultAdapter()
+                if (btAdapter != null && hasBluetoothPermission) {
+                    try {
+                        @SuppressLint("MissingPermission")
+                        val bonded = btAdapter.bondedDevices
+                        val matched = bonded?.find { it.address == config.btAddress }
+                        if (matched != null) {
+                            selectedBluetoothDevice = matched
+                        }
+                    } catch (_: SecurityException) {
+                    }
+                }
+            }
         } catch (_: Exception) {
         }
     }
@@ -164,6 +191,78 @@ fun ConnectionSettingsDialog(
         }
     }
 
+    fun applyNewTransport(targetTransport: TncTransport?) {
+        val connTypeStr = selectedType.name
+        @SuppressLint("MissingPermission")
+        val btAddress = selectedBluetoothDevice?.address ?: ""
+        @SuppressLint("MissingPermission")
+        val btDeviceName = selectedBluetoothDevice?.name ?: ""
+
+        CoroutineScope(Dispatchers.IO).launch {
+            dataStore.saveConnectionConfig(
+                type = connTypeStr,
+                baud = usbBaud,
+                btAddr = btAddress,
+                btName = btDeviceName,
+                host = tcpHost,
+                port = tcpPort,
+                qttermHost = qttermHost,
+                qttermPort = qttermPort,
+                qttermUser = qttermUser,
+                qttermPass = qttermPass,
+                useKiss = useKissMode
+            )
+        }
+
+        if (targetTransport != null) {
+            CoroutineScope(Dispatchers.IO).launch {
+                currentTransport?.disconnect()
+                val success = targetTransport.connect()
+                if (success) {
+                    withContext(Dispatchers.Main) {
+                        onTransportChanged(targetTransport)
+                    }
+                }
+            }
+        } else {
+            CoroutineScope(Dispatchers.IO).launch {
+                currentTransport?.disconnect()
+            }
+        }
+        onDismiss()
+    }
+
+    if (showDisconnectWarning) {
+        AlertDialog(
+            onDismissRequest = { showDisconnectWarning = false },
+            title = { Text("Active Session Disconnect Warning") },
+            text = {
+                Text(
+                    if (isConnected) {
+                        "You are currently connected in an active station QSO session. Are you sure you want to disconnect your active hardware transport to change modes?"
+                    } else {
+                        "An active hardware transport connection is currently open. Are you sure you want to disconnect and switch transport profiles?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDisconnectWarning = false
+                        applyNewTransport(pendingApplyTransport)
+                    }
+                ) {
+                    Text("Disconnect & Switch Mode")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { showDisconnectWarning = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Hardware Connection Profile") },
@@ -174,6 +273,39 @@ fun ConnectionSettingsDialog(
                     .verticalScroll(rememberScrollState())
                     .padding(8.dp)
             ) {
+                // Card with Disconnect button is ALWAYS VISIBLE whenever a transport profile is attached or active
+                if (isTransportActive) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162235)),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = if (isTransportConnected) "ACTIVE TRANSPORT CONNECTED" else "TRANSPORT ATTACHED",
+                                color = if (isTransportConnected) Color(0xFF00FF66) else Color.Yellow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = currentTransport.connectionDetails.collectAsState().value,
+                                color = Color.White,
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    pendingApplyTransport = null
+                                    showDisconnectWarning = true
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.Red)
+                            ) {
+                                Text("Disconnect Active Hardware Transport")
+                            }
+                        }
+                    }
+                }
+
                 // Connection Mode Selector
                 Text("Select Hardware Interface Type", fontSize = 12.sp, color = Color(0xFF00E5FF))
 
@@ -402,31 +534,9 @@ fun ConnectionSettingsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val connTypeStr = selectedType.name
                     val baudInt = usbBaud.toIntOrNull() ?: 9600
                     val portInt = tcpPort.toIntOrNull() ?: 8001
                     val qtPortInt = qttermPort.toIntOrNull() ?: 8010
-
-                    @SuppressLint("MissingPermission")
-                    val btAddress = selectedBluetoothDevice?.address ?: ""
-                    @SuppressLint("MissingPermission")
-                    val btDeviceName = selectedBluetoothDevice?.name ?: ""
-
-                    CoroutineScope(Dispatchers.IO).launch {
-                        dataStore.saveConnectionConfig(
-                            type = connTypeStr,
-                            baud = usbBaud,
-                            btAddr = btAddress,
-                            btName = btDeviceName,
-                            host = tcpHost,
-                            port = tcpPort,
-                            qttermHost = qttermHost,
-                            qttermPort = qttermPort,
-                            qttermUser = qttermUser,
-                            qttermPass = qttermPass,
-                            useKiss = useKissMode
-                        )
-                    }
 
                     val newTransport: TncTransport? = when (selectedType) {
                         ConnectionType.USB_OTG -> UsbOtgTransport(context, baudRate = baudInt)
@@ -438,19 +548,12 @@ fun ConnectionSettingsDialog(
                         ConnectionType.QTTERM -> QtTermTcpTransport(qttermHost, qtPortInt, qttermUser, qttermPass)
                     }
 
-                    if (newTransport != null) {
-                        CoroutineScope(Dispatchers.IO).launch {
-                            currentTransport?.disconnect()
-                            val success = newTransport.connect()
-                            if (success) {
-                                withContext(Dispatchers.Main) {
-                                    onTransportChanged(newTransport)
-                                }
-                            }
-                        }
+                    if (isConnected || isTransportConnected) {
+                        pendingApplyTransport = newTransport
+                        showDisconnectWarning = true
+                    } else {
+                        applyNewTransport(newTransport)
                     }
-
-                    onDismiss()
                 }
             ) {
                 Text("Connect & Apply Profile")

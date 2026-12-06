@@ -24,8 +24,8 @@ import kotlin.math.sin
 
 /**
  * Production-grade Two-Way SoundModem Audio Transport standardized at 48,000 Hz.
- * Uses AudioTrack in MODE_STATIC with precise duration waiting to guarantee that
- * every packet audio burst plays out of the physical device loudspeaker completely.
+ * Incorporates SV2AGW / AGW Packet Engine pre-emphasis tone equalization (boosting 2200Hz space tone)
+ * for optimal discriminator decoding over analog FM transceivers.
  */
 class SoundModemAudioTransport(
     private val context: Context,
@@ -330,8 +330,12 @@ class SoundModemAudioTransport(
                 val freq = if (bitVal == 1) 1200.0 else 2200.0
                 val bitSamples = samplesPerBit.toInt()
 
+                // SV2AGW / AGW Packet Engine Equalization:
+                // Pre-emphasis amplitude compensation boosting 2200Hz space tone relative to 1200Hz mark tone
+                val toneGain = if (bitVal == 1) 0.85 else 1.00
+
                 repeat(bitSamples) {
-                    val sampleValue = (sin(phase) * 32000.0 * volume).toInt().coerceIn(-32767, 32767).toShort()
+                    val sampleValue = (sin(phase) * 32000.0 * volume * toneGain).toInt().coerceIn(-32767, 32767).toShort()
                     pcmList.add((sampleValue.toInt() and 0xFF).toByte())
                     pcmList.add(((sampleValue.toInt() ushr 8) and 0xFF).toByte())
                     phase += twoPi * freq / sampleRate

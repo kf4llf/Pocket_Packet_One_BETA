@@ -73,6 +73,7 @@ fun SettingsDialog(
     if (showConnectionDialog) {
         ConnectionSettingsDialog(
             currentTransport = currentTransport,
+            isConnected = isConnected,
             onTransportChanged = onTransportChanged,
             onDismiss = { showConnectionDialog = false }
         )
