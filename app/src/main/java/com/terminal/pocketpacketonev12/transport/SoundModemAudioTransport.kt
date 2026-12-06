@@ -24,14 +24,14 @@ import kotlin.math.sin
 
 /**
  * Production-grade Two-Way SoundModem Audio Transport standardized at 48,000 Hz.
- * Incorporates SV2AGW / AGW Packet Engine pre-emphasis tone equalization (boosting 2200Hz space tone)
- * for optimal discriminator decoding over analog FM transceivers.
+ * Uses AudioTrack in MODE_STREAM for guaranteed STATE_INITIALIZED (1) setup and complete
+ * loudspeaker audio playback without static buffer errors.
  */
 class SoundModemAudioTransport(
     private val context: Context,
     private val sampleRate: Int = 48000,
     private val useUsbAudio: Boolean = false,
-    private val outputVolume: Float = 0.98f
+    private val outputVolume: Float = 0.95f
 ) : TncTransport {
 
     private val tag = "SoundModemAudio"
@@ -135,7 +135,7 @@ class SoundModemAudioTransport(
                 Log.w(tag, "Modulated PCM data is empty!")
                 return@withContext
             }
-            Log.d(tag, "Generated ${pcmData.size} PCM bytes (${pcmData.size / 2} samples). Playing via AudioTrack (MODE_STATIC)...")
+            Log.d(tag, "Generated ${pcmData.size} PCM bytes (${pcmData.size / 2} samples). Playing via AudioTrack (MODE_STREAM)...")
 
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
@@ -174,19 +174,18 @@ class SoundModemAudioTransport(
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                 .build()
 
-            val pcmShorts = ShortArray(pcmData.size / 2)
-            for (i in pcmShorts.indices) {
-                val low = pcmData[i * 2].toInt() and 0xFF
-                val high = pcmData[i * 2 + 1].toInt() and 0xFF
-                pcmShorts[i] = ((high shl 8) or low).toShort()
-            }
+            val minBufSize = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
 
-            // Instantiate AudioTrack in MODE_STATIC for 100% reliable complete buffer playback
+            // AudioTrack in MODE_STREAM for guaranteed STATE_INITIALIZED (1) setup
             val track = AudioTrack.Builder()
                 .setAudioAttributes(attributes)
                 .setAudioFormat(format)
-                .setBufferSizeInBytes(pcmData.size)
-                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(maxOf(minBufSize, pcmData.size * 2))
+                .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
 
             if (track.state == AudioTrack.STATE_INITIALIZED) {
@@ -210,19 +209,26 @@ class SoundModemAudioTransport(
                 }
 
                 track.setVolume(AudioTrack.getMaxVolume())
-                track.write(pcmShorts, 0, pcmShorts.size, AudioTrack.WRITE_BLOCKING)
                 track.play()
-                Log.d(tag, "AudioTrack playing static buffer...")
+                Log.d(tag, "AudioTrack playing stream buffer...")
+
+                val chunkSize = 2048
+                var offset = 0
+                while (offset < pcmData.size && track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    val writeSize = minOf(chunkSize, pcmData.size - offset)
+                    track.write(pcmData, offset, writeSize)
+                    offset += writeSize
+                }
 
                 val durationMs = (pcmData.size * 1000L) / (sampleRate * 2)
-                delay(durationMs + 300L) // Wait for exact duration of audio playback to complete on speaker
+                delay(durationMs + 350L) // Wait for exact duration of audio playback to complete on speaker
 
                 try {
                     if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
                         track.stop()
                     }
                     track.release()
-                    Log.d(tag, "AudioTrack static playback completed and released successfully.")
+                    Log.d(tag, "AudioTrack stream playback completed and released successfully.")
                 } catch (e: Throwable) {
                     Log.e(tag, "Error stopping/releasing AudioTrack", e)
                 }
